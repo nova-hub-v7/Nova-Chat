@@ -1,0 +1,1728 @@
+-- NOVA CHAT v7 - RABEE OWNER EDITION
+-- Place in StarterPlayer > StarterPlayerScripts
+-- Multiplayer chat: needs NovaChatServer.lua as a Script in ServerScriptService.
+
+local Players = game:GetService("Players")
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+local TeleportService = game:GetService("TeleportService")
+local RunService = game:GetService("RunService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+local old = playerGui:FindFirstChild("NOVAChat")
+if old then old:Destroy() end
+
+local GOLD = Color3.fromRGB(212, 175, 55)
+local BLACK = Color3.fromRGB(9, 9, 12)
+local PANEL = Color3.fromRGB(17, 16, 21)
+local TEXT = Color3.fromRGB(245, 242, 255)
+local MUTED = Color3.fromRGB(165, 158, 185)
+local DARK_BUTTON = Color3.fromRGB(30, 28, 36)
+local WHITE = Color3.new(1, 1, 1)
+local GOLD_LIGHT = Color3.fromRGB(255, 232, 150)
+local GOLD_DARK = Color3.fromRGB(150, 112, 24)
+
+-- =====================================================
+-- STICKERS | ضع أكواد الملصقات هنا
+-- أضف رقم الصورة بين الأقواس، كل كود بسطر وفاصلة بعده.
+-- يشتغل مع Decal ID و Image ID والرابط الكامل (يتم أخذ الرقم تلقائيًا).
+-- مثال:
+--     "rbxassetid://1234567890",
+--     1234567890,
+-- =====================================================
+local STICKERS = {
+    8373881910,
+    -- 1234567890,
+}
+
+local accent = GOLD
+local rgbEnabled = false
+local rgbNameEnabled = false
+local notificationsEnabled = true
+local currentTab = "عام"
+local displayName = player.DisplayName
+local opened = true
+local busy = false
+local hue = 0
+local noticeId = 0
+local activeBubbles = {}
+local chatEvent -- RemoteEvent, found asynchronously below
+local privatePartner -- {userId, name} of the current private chat
+local playersPanel -- created later (players list for the + button)
+local connections = {} -- global connections, disconnected on shutdown
+
+-- Extract the numeric asset id from a number / "rbxassetid://123" / a URL
+local function toStickerId(raw)
+    local digits = tostring(raw):match("%d+")
+    if digits and #digits <= 20 then
+        return digits
+    end
+    return nil
+end
+
+-- Thumbnail URL works for both Decal IDs and Image IDs
+local function toImage(stickerId)
+    return "rbxthumb://type=Asset&id=" .. stickerId .. "&w=420&h=420"
+end
+
+local function make(class, props, parent)
+    local obj = Instance.new(class)
+    for key, value in pairs(props) do
+        obj[key] = value
+    end
+    obj.Parent = parent
+    return obj
+end
+
+local function round(obj, radius)
+    make("UICorner", {
+        CornerRadius = UDim.new(0, radius or 9)
+    }, obj)
+end
+
+local function outline(obj, color, thickness)
+    return make("UIStroke", {
+        Color = color or accent,
+        Thickness = thickness or 1
+    }, obj)
+end
+
+-- ===== Theme system: black & gold sheen, flowing rainbow when RGB is on =====
+local goldSheen = ColorSequence.new({
+    ColorSequenceKeypoint.new(0, GOLD_LIGHT),
+    ColorSequenceKeypoint.new(0.5, GOLD),
+    ColorSequenceKeypoint.new(1, GOLD_DARK)
+})
+
+-- First and last colors match, so the rainbow loops smoothly
+local function rainbowSequence(phase)
+    local steps = 6
+    local keys = {}
+    for i = 0, steps do
+        keys[#keys + 1] = ColorSequenceKeypoint.new(
+            i / steps,
+            Color3.fromHSV((phase + i / steps) % 1, 0.85, 1)
+        )
+    end
+    return ColorSequence.new(keys)
+end
+
+local themeGradients = {} -- gradients that follow gold <-> rainbow
+local rgbSpin = 0
+
+local function themed(parent, rotation, spin)
+    local gradient = make("UIGradient", {
+        Color = goldSheen,
+        Rotation = rotation or 90
+    }, parent)
+    themeGradients[#themeGradients + 1] = {
+        gradient = gradient,
+        base = rotation or 90,
+        spin = spin or false
+    }
+    return gradient
+end
+
+-- Glowing border (gold sheen, spinning rainbow in RGB mode)
+local function themedOutline(obj, thickness)
+    local stroke = outline(obj, WHITE, thickness)
+    themed(stroke, 45, true)
+    return stroke
+end
+
+-- Gold metallic button fill
+local function goldFill(button)
+    button.BackgroundColor3 = WHITE
+    return themed(button, 90)
+end
+
+-- Thin faint gold border
+local function softOutline(obj, transparency)
+    return make("UIStroke", {
+        Color = GOLD,
+        Thickness = 1,
+        Transparency = transparency or 0.7
+    }, obj)
+end
+
+local function tween(obj, duration, props)
+    local animation = TweenService:Create(
+        obj,
+        TweenInfo.new(duration, Enum.EasingStyle.Quint,
+            Enum.EasingDirection.Out),
+        props
+    )
+    animation:Play()
+    return animation
+end
+
+local gui = make("ScreenGui", {
+    Name = "NOVAChat",
+    ResetOnSpawn = false,
+    DisplayOrder = 50
+}, playerGui)
+
+-- Main window
+local main = make("Frame", {
+    Name = "Main",
+    AnchorPoint = Vector2.new(0, 0.5),
+    Position = UDim2.new(0, 18, 0.5, 0),
+    Size = UDim2.fromOffset(365, 430),
+    BackgroundColor3 = PANEL,
+    BorderSizePixel = 0,
+    ClipsDescendants = false,
+    Active = true
+}, gui)
+
+round(main, 15)
+make("UIGradient", {
+    Color = ColorSequence.new(WHITE, Color3.fromRGB(135, 135, 135)),
+    Rotation = 90
+}, main)
+local mainStroke = themedOutline(main, 2)
+
+-- Header
+local header = make("TextLabel", {
+    Name = "Header",
+    Position = UDim2.fromOffset(12, 19),
+    Size = UDim2.new(1, -105, 0, 27),
+    BackgroundTransparency = 1,
+    Text = "NOVA CHAT",
+    TextColor3 = GOLD,
+    Font = Enum.Font.GothamBold,
+    TextSize = 21,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    Active = true,
+    ZIndex = 5
+}, main)
+
+header.TextColor3 = WHITE
+themed(header, 90)
+
+-- Owner name above NOVA CHAT
+local ownerLabel = make("TextLabel", {
+    Name = "OwnerLabel",
+    Position = UDim2.fromOffset(13, 3),
+    Size = UDim2.new(1, -110, 0, 16),
+    BackgroundTransparency = 1,
+    Text = "Rabee1258 | THE OWNER",
+    TextColor3 = GOLD,
+    Font = Enum.Font.GothamBold,
+    TextSize = 10,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    ZIndex = 6
+}, main)
+
+ownerLabel.TextColor3 = WHITE
+themed(ownerLabel, 90)
+
+local closeButton = make("TextButton", {
+    AnchorPoint = Vector2.new(1, 0),
+    Position = UDim2.new(1, -8, 0, 8),
+    Size = UDim2.fromOffset(32, 32),
+    BackgroundColor3 = Color3.fromRGB(68, 40, 35),
+    BorderSizePixel = 0,
+    Text = "×",
+    TextColor3 = TEXT,
+    Font = Enum.Font.GothamBold,
+    TextSize = 23,
+    ZIndex = 5
+}, main)
+round(closeButton, 9)
+
+local settingsButton = make("TextButton", {
+    AnchorPoint = Vector2.new(1, 0),
+    Position = UDim2.new(1, -47, 0, 8),
+    Size = UDim2.fromOffset(32, 32),
+    BackgroundColor3 = DARK_BUTTON,
+    BorderSizePixel = 0,
+    Text = "⚙",
+    TextColor3 = GOLD,
+    Font = Enum.Font.GothamBold,
+    TextSize = 19,
+    ZIndex = 5
+}, main)
+round(settingsButton, 9)
+
+-- Drag main window from the top header
+local draggingMain = false
+local mainDragStart
+local mainStartPosition
+local dragInput
+
+local function updateMainDrag(inputObject)
+    if not draggingMain or not mainDragStart then return end
+
+    local delta = inputObject.Position - mainDragStart
+    main.Position = UDim2.new(
+        mainStartPosition.X.Scale,
+        mainStartPosition.X.Offset + delta.X,
+        mainStartPosition.Y.Scale,
+        mainStartPosition.Y.Offset + delta.Y
+    )
+end
+
+header.InputBegan:Connect(function(obj)
+    if obj.UserInputType == Enum.UserInputType.MouseButton1
+        or obj.UserInputType == Enum.UserInputType.Touch then
+        draggingMain = true
+        mainDragStart = obj.Position
+        mainStartPosition = main.Position
+
+        obj.Changed:Connect(function()
+            if obj.UserInputState == Enum.UserInputState.End then
+                draggingMain = false
+            end
+        end)
+    end
+end)
+
+header.InputChanged:Connect(function(obj)
+    if obj.UserInputType == Enum.UserInputType.MouseMovement
+        or obj.UserInputType == Enum.UserInputType.Touch then
+        dragInput = obj
+    end
+end)
+
+connections[#connections + 1] = UserInputService.InputChanged:Connect(function(obj)
+    if draggingMain and (
+        obj.UserInputType == Enum.UserInputType.MouseMovement
+        or obj == dragInput
+    ) then
+        updateMainDrag(obj)
+    end
+end)
+
+-- Tabs
+local publicTab = make("TextButton", {
+    Position = UDim2.fromOffset(10, 50),
+    Size = UDim2.new(0.5, -14, 0, 36),
+    BackgroundColor3 = GOLD,
+    BorderSizePixel = 0,
+    Text = "العام",
+    TextColor3 = TEXT,
+    Font = Enum.Font.GothamBold,
+    TextSize = 15
+}, main)
+round(publicTab, 9)
+local publicTabGradient = themed(publicTab, 90)
+
+local privateTab = make("TextButton", {
+    Position = UDim2.new(0.5, 4, 0, 50),
+    Size = UDim2.new(0.5, -14, 0, 36),
+    BackgroundColor3 = DARK_BUTTON,
+    BorderSizePixel = 0,
+    Text = "الخاص",
+    TextColor3 = TEXT,
+    Font = Enum.Font.GothamBold,
+    TextSize = 15
+}, main)
+round(privateTab, 9)
+local privateTabGradient = themed(privateTab, 90)
+
+-- "+" button above the Private tab: invite players to a private chat
+local plusButton = make("TextButton", {
+    Name = "PlusButton",
+    Position = UDim2.new(0.5, 4, 0, 16),
+    Size = UDim2.fromOffset(28, 28),
+    BackgroundColor3 = GOLD,
+    BorderSizePixel = 0,
+    Text = "+",
+    TextColor3 = BLACK,
+    Font = Enum.Font.GothamBold,
+    TextSize = 22,
+    Visible = false, -- shown only in the Private tab
+    ZIndex = 7
+}, main)
+round(plusButton, 8)
+goldFill(plusButton)
+
+-- Message lists
+local function createMessageList(name)
+    local list = make("ScrollingFrame", {
+        Name = name,
+        Position = UDim2.fromOffset(10, 96),
+        Size = UDim2.new(1, -20, 1, -165),
+        BackgroundColor3 = BLACK,
+        BorderSizePixel = 0,
+        ScrollBarThickness = 4,
+        ScrollBarImageColor3 = GOLD,
+        CanvasSize = UDim2.new(),
+        AutomaticCanvasSize = Enum.AutomaticSize.Y,
+        Visible = false
+    }, main)
+    round(list, 10)
+    softOutline(list, 0.7)
+
+    make("UIPadding", {
+        PaddingTop = UDim.new(0, 8),
+        PaddingBottom = UDim.new(0, 8),
+        PaddingLeft = UDim.new(0, 8),
+        PaddingRight = UDim.new(0, 8)
+    }, list)
+
+    make("UIListLayout", {
+        Padding = UDim.new(0, 7),
+        SortOrder = Enum.SortOrder.LayoutOrder
+    }, list)
+
+    return list
+end
+
+local publicMessages = createMessageList("PublicMessages")
+local privateMessages = createMessageList("PrivateMessages")
+publicMessages.Visible = true
+
+-- Notifications
+local notification = make("TextLabel", {
+    AnchorPoint = Vector2.new(1, 0),
+    Position = UDim2.new(1, -12, 0, -55),
+    Size = UDim2.fromOffset(245, 45),
+    BackgroundColor3 = PANEL,
+    BorderSizePixel = 0,
+    Text = "",
+    TextColor3 = TEXT,
+    TextSize = 14,
+    Font = Enum.Font.GothamBold,
+    TextWrapped = true,
+    Visible = false,
+    ZIndex = 30
+}, gui)
+round(notification, 10)
+local notificationStroke = themedOutline(notification, 1)
+
+local function notify(message)
+    if not notificationsEnabled or not gui.Parent then return end
+
+    noticeId += 1
+    local id = noticeId
+    notification.Text = message
+    notification.Position = UDim2.new(1, -12, 0, -55)
+    notification.BackgroundTransparency = 0
+    notification.TextTransparency = 0
+    notificationStroke.Transparency = 0
+    notification.Visible = true
+
+    tween(notification, 0.3, {
+        Position = UDim2.new(1, -12, 0, 12)
+    })
+
+    task.delay(2.8, function()
+        if id ~= noticeId or not notification.Parent then return end
+
+        local fade = tween(notification, 0.35, {
+            BackgroundTransparency = 1,
+            TextTransparency = 1
+        })
+        tween(notificationStroke, 0.35, {Transparency = 1})
+
+        fade.Completed:Connect(function()
+            if id == noticeId then
+                notification.Visible = false
+            end
+        end)
+    end)
+end
+
+-- Message rows
+-- Names of your own messages. /rgbname turns their rainbow on/off at any time,
+-- no matter if the interface RGB (settings) is on or off.
+local ownNames = {}
+
+local function styleOwnName(entry)
+    if rgbNameEnabled then
+        entry.label.TextColor3 = WHITE
+        entry.gradient.Enabled = true
+    else
+        entry.label.TextColor3 = GOLD
+        entry.gradient.Enabled = false
+    end
+end
+
+local function refreshOwnNames()
+    for i = #ownNames, 1, -1 do
+        local entry = ownNames[i]
+        if entry.label.Parent then
+            styleOwnName(entry)
+        else
+            table.remove(ownNames, i)
+        end
+    end
+end
+
+local function registerOwnName(label, gradient)
+    local entry = {label = label, gradient = gradient}
+    ownNames[#ownNames + 1] = entry
+    if #ownNames > 80 then table.remove(ownNames, 1) end
+    styleOwnName(entry)
+end
+
+local function addMessage(list, name, message, isOwn, imageId)
+    local row = make("Frame", {
+        BackgroundColor3 = Color3.fromRGB(26, 24, 31),
+        BackgroundTransparency = 0,
+        Size = UDim2.new(1, -2, 0, 0),
+        AutomaticSize = Enum.AutomaticSize.Y
+    }, list)
+    round(row, 8)
+    softOutline(row, 0.8)
+
+    make("UIPadding", {
+        PaddingLeft = UDim.new(0, 9),
+        PaddingRight = UDim.new(0, 9),
+        PaddingTop = UDim.new(0, 8),
+        PaddingBottom = UDim.new(0, 8)
+    }, row)
+
+    make("UIListLayout", {
+        FillDirection = Enum.FillDirection.Horizontal,
+        SortOrder = Enum.SortOrder.LayoutOrder,
+        Padding = UDim.new(0, 5),
+        VerticalAlignment = Enum.VerticalAlignment.Top
+    }, row)
+
+    local nameLabel = make("TextLabel", {
+        BackgroundTransparency = 1,
+        AutomaticSize = Enum.AutomaticSize.XY,
+        Size = UDim2.fromOffset(0, 20),
+        Text = name .. ":",
+        TextColor3 = GOLD,
+        TextSize = 14,
+        Font = Enum.Font.GothamBold,
+        TextWrapped = true,
+        LayoutOrder = 1
+    }, row)
+
+    if imageId then
+        make("ImageLabel", {
+            BackgroundTransparency = 1,
+            Size = UDim2.fromOffset(90, 90),
+            Image = imageId,
+            ScaleType = Enum.ScaleType.Fit,
+            LayoutOrder = 2
+        }, row)
+    else
+        make("TextLabel", {
+            BackgroundTransparency = 1,
+            AutomaticSize = Enum.AutomaticSize.XY,
+            Size = UDim2.fromOffset(0, 20),
+            Text = message,
+            TextColor3 = TEXT,
+            TextSize = 14,
+            Font = Enum.Font.Gotham,
+            TextWrapped = true,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            LayoutOrder = 2
+        }, row)
+    end
+
+    if isOwn then
+        local nameGradient = make("UIGradient", {
+            Color = rainbowSequence(0),
+            Enabled = false
+        }, nameLabel)
+        registerOwnName(nameLabel, nameGradient)
+    end
+
+    task.defer(function()
+        if list.Parent then
+            list.CanvasPosition = Vector2.new(
+                0, math.max(0, list.AbsoluteCanvasSize.Y)
+            )
+        end
+    end)
+
+    return row
+end
+
+local function clearList(list)
+    for _, item in ipairs(list:GetChildren()) do
+        if item:IsA("Frame") or item:IsA("TextLabel") then
+            item:Destroy()
+        end
+    end
+end
+
+-- Local speech bubble
+local function showLocalBubble(message, imageId, target)
+    target = target or player
+
+    local previous = activeBubbles[target]
+    if previous then
+        previous:Destroy()
+        activeBubbles[target] = nil
+    end
+
+    local character = target.Character
+    local head = character and character:FindFirstChild("Head")
+    if not head then return end
+
+    local bubble = make("BillboardGui", {
+        Name = "NOVA_LocalBubble",
+        Adornee = head,
+        Size = imageId and UDim2.fromOffset(110, 110) or UDim2.fromOffset(210, 62),
+        StudsOffset = Vector3.new(0, 3, 0),
+        AlwaysOnTop = true,
+        MaxDistance = 45
+    }, gui)
+    activeBubbles[target] = bubble
+
+    if imageId then
+        local picture = make("ImageLabel", {
+            Size = UDim2.fromScale(1, 1),
+            BackgroundColor3 = PANEL,
+            BackgroundTransparency = 0.1,
+            Image = imageId,
+            ScaleType = Enum.ScaleType.Fit
+        }, bubble)
+        round(picture, 12)
+        outline(picture, accent, 1)
+        task.delay(4, function()
+            if bubble.Parent then bubble:Destroy() end
+        end)
+        return
+    end
+
+    local label = make("TextLabel", {
+        Size = UDim2.fromScale(1, 1),
+        BackgroundColor3 = PANEL,
+        BackgroundTransparency = 0.05,
+        Text = message,
+        TextColor3 = TEXT,
+        TextWrapped = true,
+        TextSize = 14,
+        Font = Enum.Font.GothamBold
+    }, bubble)
+    round(label, 12)
+    outline(label, accent, 1)
+
+    task.delay(4, function()
+        if bubble.Parent then bubble:Destroy() end
+    end)
+end
+
+-- Input
+local input = make("TextBox", {
+    Name = "MessageInput",
+    Position = UDim2.new(0, 10, 1, -54),
+    Size = UDim2.new(1, -145, 0, 42),
+    BackgroundColor3 = DARK_BUTTON,
+    BorderSizePixel = 0,
+    PlaceholderText = "اكتب رسالة أو /help",
+    PlaceholderColor3 = MUTED,
+    Text = "",
+    TextColor3 = TEXT,
+    ClearTextOnFocus = false,
+    Font = Enum.Font.Gotham,
+    TextSize = 15
+}, main)
+round(input, 9)
+softOutline(input, 0.6)
+
+local stickerButton = make("TextButton", {
+    Position = UDim2.new(1, -128, 1, -54),
+    Size = UDim2.fromOffset(68, 42),
+    BackgroundColor3 = DARK_BUTTON,
+    BorderSizePixel = 0,
+    Text = "ملصقات",
+    TextColor3 = TEXT,
+    TextSize = 11,
+    Font = Enum.Font.GothamBold
+}, main)
+round(stickerButton, 9)
+
+local sendButton = make("TextButton", {
+    Position = UDim2.new(1, -48, 1, -54),
+    Size = UDim2.fromOffset(38, 42),
+    BackgroundColor3 = GOLD,
+    BorderSizePixel = 0,
+    Text = "➤",
+    TextColor3 = BLACK,
+    TextSize = 20,
+    Font = Enum.Font.GothamBold
+}, main)
+round(sendButton, 9)
+goldFill(sendButton)
+
+-- Stickers
+local stickerPanel = make("Frame", {
+    Position = UDim2.new(1, -10, 1, -105),
+    AnchorPoint = Vector2.new(1, 1),
+    Size = UDim2.fromOffset(230, 148),
+    BackgroundColor3 = PANEL,
+    BorderSizePixel = 0,
+    Visible = false,
+    ZIndex = 10
+}, main)
+round(stickerPanel, 10)
+themedOutline(stickerPanel, 1)
+
+make("TextLabel", {
+    Position = UDim2.fromOffset(8, 4),
+    Size = UDim2.new(1, -16, 0, 24),
+    BackgroundTransparency = 1,
+    Text = "ملصقات الصور",
+    TextColor3 = TEXT,
+    TextSize = 14,
+    Font = Enum.Font.GothamBold,
+    ZIndex = 11
+}, stickerPanel)
+
+local function sendSticker(stickerId)
+    local imageId = toImage(stickerId)
+    stickerPanel.Visible = false
+
+    if currentTab == "خاص" then
+        if not privatePartner then
+            notify("اضغط + واختر لاعب لبدء محادثة خاصة")
+            return
+        end
+        addMessage(privateMessages, displayName, "", true, imageId)
+        if chatEvent then
+            chatEvent:FireServer("pm", privatePartner.userId, "sticker",
+                displayName, stickerId)
+        end
+        return
+    end
+
+    -- Public: show it to yourself right away, then send to the server
+    addMessage(publicMessages, displayName, "", true, imageId)
+    showLocalBubble(nil, imageId, player)
+    if chatEvent then
+        chatEvent:FireServer("sticker", displayName, stickerId)
+    end
+end
+
+local stickerGrid = make("ScrollingFrame", {
+    Position = UDim2.fromOffset(7, 31),
+    Size = UDim2.new(1, -14, 1, -38),
+    BackgroundTransparency = 1,
+    BorderSizePixel = 0,
+    ScrollBarThickness = 3,
+    ScrollBarImageColor3 = GOLD,
+    CanvasSize = UDim2.new(),
+    AutomaticCanvasSize = Enum.AutomaticSize.Y,
+    ZIndex = 11
+}, stickerPanel)
+
+make("UIGridLayout", {
+    CellSize = UDim2.fromOffset(62, 49),
+    CellPadding = UDim2.fromOffset(6, 5),
+    SortOrder = Enum.SortOrder.LayoutOrder
+}, stickerGrid)
+
+if #STICKERS == 0 then
+    make("TextLabel", {
+        Position = UDim2.fromOffset(7, 31),
+        Size = UDim2.new(1, -14, 1, -38),
+        BackgroundTransparency = 1,
+        Text = "ضع أكواد الملصقات داخل STICKERS في أعلى السكربت",
+        TextColor3 = MUTED,
+        TextWrapped = true,
+        TextSize = 12,
+        Font = Enum.Font.Gotham,
+        ZIndex = 11
+    }, stickerPanel)
+end
+
+for i, rawId in ipairs(STICKERS) do
+    local stickerId = toStickerId(rawId)
+    if stickerId then
+        local sticker = make("ImageButton", {
+            Name = "Sticker" .. i,
+            BackgroundColor3 = DARK_BUTTON,
+            BorderSizePixel = 0,
+            Image = toImage(stickerId),
+            ScaleType = Enum.ScaleType.Fit,
+            LayoutOrder = i,
+            ZIndex = 12
+        }, stickerGrid)
+        round(sticker, 7)
+        sticker.Activated:Connect(function()
+            sendSticker(stickerId)
+        end)
+    else
+        warn("NOVA: كود ملصق غير صالح في STICKERS رقم " .. i)
+    end
+end
+
+-- Settings panel
+local settingsPanel = make("Frame", {
+    Position = UDim2.new(0, 12, 0, 54),
+    Size = UDim2.fromOffset(250, 273),
+    BackgroundColor3 = PANEL,
+    BorderSizePixel = 0,
+    Visible = false,
+    ZIndex = 40
+}, gui)
+round(settingsPanel, 12)
+themedOutline(settingsPanel, 2)
+
+make("TextLabel", {
+    Position = UDim2.fromOffset(10, 5),
+    Size = UDim2.new(1, -20, 0, 25),
+    BackgroundTransparency = 1,
+    Text = "إعدادات NOVA",
+    TextColor3 = GOLD,
+    Font = Enum.Font.GothamBold,
+    TextSize = 15,
+    ZIndex = 41
+}, settingsPanel)
+
+local nameInput = make("TextBox", {
+    Position = UDim2.fromOffset(10, 36),
+    Size = UDim2.new(1, -20, 0, 34),
+    BackgroundColor3 = BLACK,
+    BorderSizePixel = 0,
+    PlaceholderText = "اسم العرض",
+    Text = displayName,
+    TextColor3 = TEXT,
+    ClearTextOnFocus = false,
+    Font = Enum.Font.Gotham,
+    TextSize = 14,
+    ZIndex = 41
+}, settingsPanel)
+round(nameInput, 7)
+softOutline(nameInput, 0.6)
+
+local function settingButton(text, y)
+    local button = make("TextButton", {
+        Position = UDim2.fromOffset(10, y),
+        Size = UDim2.new(1, -20, 0, 32),
+        BackgroundColor3 = GOLD,
+        BorderSizePixel = 0,
+        Text = text,
+        TextColor3 = BLACK,
+        Font = Enum.Font.GothamBold,
+        TextSize = 13,
+        ZIndex = 41
+    }, settingsPanel)
+    round(button, 7)
+    goldFill(button)
+    return button
+end
+
+local saveName = settingButton("حفظ اسم العرض", 77)
+local rgbButton = settingButton("RGB: OFF", 115)
+local noticeButton = settingButton("الإشعارات: ON", 153)
+local serverButton = settingButton("تغيير السيرفر", 191)
+local shutdownButton = settingButton("إطفاء السكربت", 229)
+shutdownButton.BackgroundColor3 = Color3.fromRGB(180, 50, 50)
+shutdownButton.TextColor3 = TEXT
+local shutdownGradient = shutdownButton:FindFirstChildOfClass("UIGradient")
+if shutdownGradient then shutdownGradient.Enabled = false end
+
+-- Floating toggle
+local toggle = make("TextButton", {
+    Name = "ToggleChat",
+    Position = UDim2.new(0, 18, 0.76, 0),
+    Size = UDim2.fromOffset(58, 58),
+    BackgroundColor3 = GOLD,
+    BorderSizePixel = 0,
+    Text = "N",
+    TextColor3 = BLACK,
+    TextSize = 24,
+    Font = Enum.Font.GothamBold,
+    Visible = false
+}, gui)
+round(toggle, 18)
+goldFill(toggle)
+themedOutline(toggle, 2)
+
+-- Theme
+local function applyTheme()
+    accent = rgbEnabled and Color3.fromHSV(hue, 0.8, 1) or GOLD
+
+    -- RGB off: back to the black & gold sheen
+    if not rgbEnabled then
+        for _, item in ipairs(themeGradients) do
+            if item.gradient.Parent then
+                item.gradient.Color = goldSheen
+                item.gradient.Rotation = item.base
+            end
+        end
+    end
+
+    rgbButton.Text = rgbEnabled and "RGB: ON" or "RGB: OFF"
+    noticeButton.Text = notificationsEnabled
+        and "الإشعارات: ON" or "الإشعارات: OFF"
+
+    stickerButton.TextColor3 = accent
+    settingsButton.TextColor3 = accent
+
+    local publicSelected = currentTab == "عام"
+    publicTab.BackgroundColor3 = publicSelected and WHITE or DARK_BUTTON
+    publicTabGradient.Enabled = publicSelected
+    publicTab.TextColor3 = publicSelected and BLACK or GOLD
+
+    local privateSelected = currentTab == "خاص"
+    privateTab.BackgroundColor3 = privateSelected and WHITE or DARK_BUTTON
+    privateTabGradient.Enabled = privateSelected
+    privateTab.TextColor3 = privateSelected and BLACK or GOLD
+end
+
+saveName.Activated:Connect(function()
+    local value = nameInput.Text:match("^%s*(.-)%s*$")
+    if not value or value == "" then
+        notify("اكتب اسمًا أولًا")
+        return
+    end
+    displayName = value:sub(1, 24)
+    notify("تغير الاسم داخل واجهة NOVA فقط")
+end)
+
+rgbButton.Activated:Connect(function()
+    rgbEnabled = not rgbEnabled
+    applyTheme()
+    notify(rgbEnabled and "تم تشغيل RGB للواجهة 🌈"
+        or "رجع الوضع الأسود والذهبي 🖤")
+end)
+
+noticeButton.Activated:Connect(function()
+    notificationsEnabled = not notificationsEnabled
+    applyTheme()
+    if notificationsEnabled then
+        notify("تم تشغيل الإشعارات")
+    else
+        notification.Visible = false
+    end
+end)
+
+-- Server hop (same place, Roblox picks the server)
+local switching = false
+
+serverButton.Activated:Connect(function()
+    if switching then return end
+    switching = true
+    notify("جاري تغيير السيرفر...")
+
+    local ok, err = pcall(function()
+        TeleportService:Teleport(game.PlaceId, player)
+    end)
+
+    if not ok then
+        warn(err)
+        notify("فشل تغيير السيرفر")
+        switching = false
+    end
+end)
+
+connections[#connections + 1] = TeleportService.TeleportInitFailed:Connect(function(_, result)
+    switching = false
+    notify("فشل النقل: " .. tostring(result.Name))
+end)
+
+-- Shutdown: stops the whole script (tap twice to confirm)
+local shutdownArmed = false
+
+local function shutdownScript()
+    for _, connection in ipairs(connections) do
+        pcall(function() connection:Disconnect() end)
+    end
+    table.clear(connections)
+    noticeId += 1
+    if chatEvent then chatEvent:FireServer("bye") end
+    gui:Destroy() -- loops stop because gui.Parent becomes nil
+end
+
+shutdownButton.Activated:Connect(function()
+    if not shutdownArmed then
+        shutdownArmed = true
+        shutdownButton.Text = "اضغط مرة ثانية للتأكيد"
+        task.delay(3, function()
+            if shutdownArmed and shutdownButton.Parent then
+                shutdownArmed = false
+                shutdownButton.Text = "إطفاء السكربت"
+            end
+        end)
+        return
+    end
+    shutdownScript()
+end)
+
+settingsButton.Activated:Connect(function()
+    settingsPanel.Visible = not settingsPanel.Visible
+    if settingsPanel.Visible then
+        stickerPanel.Visible = false
+        if playersPanel then playersPanel.Visible = false end
+    end
+end)
+
+stickerButton.Activated:Connect(function()
+    stickerPanel.Visible = not stickerPanel.Visible
+    if stickerPanel.Visible then
+        settingsPanel.Visible = false
+        if playersPanel then playersPanel.Visible = false end
+    end
+end)
+
+-- Tab switching
+local function updatePlaceholder()
+    if currentTab == "خاص" and privatePartner then
+        input.PlaceholderText = "رسالة خاصة إلى " .. privatePartner.name
+    elseif currentTab == "خاص" then
+        input.PlaceholderText = "اضغط + لبدء محادثة خاصة"
+    else
+        input.PlaceholderText = "اكتب رسالة أو /help"
+    end
+end
+
+local function selectTab(tab)
+    currentTab = tab
+    publicMessages.Visible = (tab == "عام")
+    privateMessages.Visible = (tab == "خاص")
+    plusButton.Visible = (tab == "خاص")
+    settingsPanel.Visible = false
+    stickerPanel.Visible = false
+    if playersPanel then playersPanel.Visible = false end
+    updatePlaceholder()
+    applyTheme()
+end
+
+publicTab.Activated:Connect(function()
+    selectTab("عام")
+end)
+
+privateTab.Activated:Connect(function()
+    selectTab("خاص")
+end)
+
+-- Private chat: players list (opened by the "+" button)
+playersPanel = make("Frame", {
+    Name = "PlayersPanel",
+    Position = UDim2.new(0, 10, 0, 96),
+    Size = UDim2.new(1, -20, 1, -165),
+    BackgroundColor3 = PANEL,
+    BorderSizePixel = 0,
+    Visible = false,
+    ZIndex = 20
+}, main)
+round(playersPanel, 10)
+themedOutline(playersPanel, 1)
+
+make("TextLabel", {
+    Position = UDim2.fromOffset(8, 4),
+    Size = UDim2.new(1, -16, 0, 24),
+    BackgroundTransparency = 1,
+    Text = "اللاعبون المتصلون بـ NOVA",
+    TextColor3 = TEXT,
+    TextSize = 14,
+    Font = Enum.Font.GothamBold,
+    ZIndex = 21
+}, playersPanel)
+
+local playersList = make("ScrollingFrame", {
+    Position = UDim2.fromOffset(6, 32),
+    Size = UDim2.new(1, -12, 1, -38),
+    BackgroundTransparency = 1,
+    BorderSizePixel = 0,
+    ScrollBarThickness = 3,
+    ScrollBarImageColor3 = GOLD,
+    CanvasSize = UDim2.new(),
+    AutomaticCanvasSize = Enum.AutomaticSize.Y,
+    ZIndex = 21
+}, playersPanel)
+
+make("UIListLayout", {
+    Padding = UDim.new(0, 5),
+    SortOrder = Enum.SortOrder.LayoutOrder
+}, playersList)
+
+local playersHint = make("TextLabel", {
+    Position = UDim2.fromOffset(10, 40),
+    Size = UDim2.new(1, -20, 0, 50),
+    BackgroundTransparency = 1,
+    Text = "جاري التحميل...",
+    TextColor3 = MUTED,
+    TextWrapped = true,
+    TextSize = 13,
+    Font = Enum.Font.Gotham,
+    ZIndex = 22
+}, playersPanel)
+
+local function clearPlayers()
+    for _, item in ipairs(playersList:GetChildren()) do
+        if item:IsA("Frame") then item:Destroy() end
+    end
+end
+
+local function showPlayers(list)
+    clearPlayers()
+    playersHint.Text = "ما في لاعبين ثانيين يشغلون السكربت الآن"
+    playersHint.Visible = #list == 0
+
+    for i, info in ipairs(list) do
+        local row = make("Frame", {
+            BackgroundColor3 = Color3.fromRGB(35, 31, 42),
+            Size = UDim2.new(1, -2, 0, 38),
+            LayoutOrder = i,
+            ZIndex = 22
+        }, playersList)
+        round(row, 8)
+
+        make("TextLabel", {
+            BackgroundTransparency = 1,
+            Position = UDim2.fromOffset(10, 0),
+            Size = UDim2.new(1, -92, 1, 0),
+            Text = tostring(info.name),
+            TextColor3 = TEXT,
+            TextSize = 14,
+            Font = Enum.Font.Gotham,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            TextTruncate = Enum.TextTruncate.AtEnd,
+            ZIndex = 23
+        }, row)
+
+        local inviteButton = make("TextButton", {
+            AnchorPoint = Vector2.new(1, 0.5),
+            Position = UDim2.new(1, -6, 0.5, 0),
+            Size = UDim2.fromOffset(72, 28),
+            BackgroundColor3 = GOLD,
+            BorderSizePixel = 0,
+            Text = "دعوة",
+            TextColor3 = BLACK,
+            Font = Enum.Font.GothamBold,
+            TextSize = 13,
+            ZIndex = 23
+        }, row)
+        round(inviteButton, 7)
+goldFill(inviteButton)
+
+        inviteButton.Activated:Connect(function()
+            if chatEvent and inviteButton.Text == "دعوة" then
+                chatEvent:FireServer("invite", info.id)
+                inviteButton.Text = "تم ✓"
+            end
+        end)
+    end
+end
+
+plusButton.Activated:Connect(function()
+    playersPanel.Visible = not playersPanel.Visible
+    if not playersPanel.Visible then return end
+
+    settingsPanel.Visible = false
+    stickerPanel.Visible = false
+    clearPlayers()
+    playersHint.Visible = true
+
+    if chatEvent then
+        playersHint.Text = "جاري التحميل..."
+        chatEvent:FireServer("list")
+    else
+        playersHint.Text = "سكربت السيرفر غير موجود"
+    end
+end)
+
+-- Private chat: invitation popup (shows one at a time)
+local inviteQueue = {}
+local currentInvite
+local showNextInvite
+
+local invitePopup = make("Frame", {
+    AnchorPoint = Vector2.new(0.5, 0),
+    Position = UDim2.new(0.5, 0, 0, -120),
+    Size = UDim2.fromOffset(290, 92),
+    BackgroundColor3 = PANEL,
+    BorderSizePixel = 0,
+    Visible = false,
+    ZIndex = 60
+}, gui)
+round(invitePopup, 12)
+themedOutline(invitePopup, 2)
+
+local inviteText = make("TextLabel", {
+    Position = UDim2.fromOffset(10, 6),
+    Size = UDim2.new(1, -20, 0, 40),
+    BackgroundTransparency = 1,
+    Text = "",
+    TextColor3 = TEXT,
+    TextWrapped = true,
+    TextSize = 14,
+    Font = Enum.Font.GothamBold,
+    ZIndex = 61
+}, invitePopup)
+
+local acceptButton = make("TextButton", {
+    Position = UDim2.fromOffset(10, 52),
+    Size = UDim2.new(0.5, -14, 0, 32),
+    BackgroundColor3 = GOLD,
+    BorderSizePixel = 0,
+    Text = "قبول",
+    TextColor3 = BLACK,
+    Font = Enum.Font.GothamBold,
+    TextSize = 14,
+    ZIndex = 61
+}, invitePopup)
+round(acceptButton, 8)
+goldFill(acceptButton)
+
+local declineButton = make("TextButton", {
+    Position = UDim2.new(0.5, 4, 0, 52),
+    Size = UDim2.new(0.5, -14, 0, 32),
+    BackgroundColor3 = Color3.fromRGB(68, 40, 35),
+    BorderSizePixel = 0,
+    Text = "رفض",
+    TextColor3 = TEXT,
+    Font = Enum.Font.GothamBold,
+    TextSize = 14,
+    ZIndex = 61
+}, invitePopup)
+round(declineButton, 8)
+
+local function finishInvite(accepted)
+    local invite = currentInvite
+    if not invite then return end
+    currentInvite = nil
+
+    if chatEvent then
+        chatEvent:FireServer(accepted and "accept" or "decline", invite.userId)
+    end
+
+    tween(invitePopup, 0.25, {
+        Position = UDim2.new(0.5, 0, 0, -120)
+    }).Completed:Connect(function()
+        invitePopup.Visible = false
+        showNextInvite()
+    end)
+end
+
+showNextInvite = function()
+    if currentInvite or #inviteQueue == 0 or not gui.Parent then return end
+
+    local invite = table.remove(inviteQueue, 1)
+    currentInvite = invite
+    inviteText.Text = invite.name .. " يدعوك لمحادثة خاصة"
+    invitePopup.Position = UDim2.new(0.5, 0, 0, -120)
+    invitePopup.Visible = true
+    tween(invitePopup, 0.3, {Position = UDim2.new(0.5, 0, 0, 14)})
+
+    task.delay(30, function()
+        if currentInvite == invite then finishInvite(false) end
+    end)
+end
+
+acceptButton.Activated:Connect(function() finishInvite(true) end)
+declineButton.Activated:Connect(function() finishInvite(false) end)
+
+-- Multiplayer: connect to the server RemoteEvent
+task.spawn(function()
+    local event = ReplicatedStorage:WaitForChild("NovaChatEvent", 10)
+    if not event then
+        notify("سكربت السيرفر غير موجود، الرسائل محلية فقط")
+        return
+    end
+    if not gui.Parent then return end
+    chatEvent = event
+
+    connections[#connections + 1] = event.OnClientEvent:Connect(
+        function(kind, a, b, c, d)
+            if kind == "text" then
+                -- a = userId, b = name, c = message
+                if a == player.UserId then return end -- already shown locally
+                local sender = Players:GetPlayerByUserId(a)
+                addMessage(publicMessages, b, c, false)
+                if sender then showLocalBubble(c, nil, sender) end
+
+            elseif kind == "sticker" then
+                -- a = userId, b = name, c = sticker id
+                if a == player.UserId then return end
+                local stickerId = toStickerId(c)
+                if not stickerId then return end
+                local sender = Players:GetPlayerByUserId(a)
+                local imageId = toImage(stickerId)
+                addMessage(publicMessages, b, "", false, imageId)
+                if sender then showLocalBubble(nil, imageId, sender) end
+
+            elseif kind == "players" then
+                -- a = list of {id, name}
+                if typeof(a) == "table" and playersPanel.Visible then
+                    showPlayers(a)
+                end
+
+            elseif kind == "invite" then
+                -- a = inviter userId, b = inviter name
+                table.insert(inviteQueue, {userId = a, name = tostring(b)})
+                showNextInvite()
+
+            elseif kind == "declined" then
+                notify(tostring(b) .. " رفض الدعوة")
+
+            elseif kind == "privateStart" then
+                -- a = other userId, b = other name
+                privatePartner = {userId = a, name = tostring(b)}
+                addMessage(privateMessages, "NOVA",
+                    "بدأت محادثة خاصة مع " .. tostring(b), false)
+                notify("بدأت محادثة خاصة مع " .. tostring(b))
+                selectTab("خاص")
+
+            elseif kind == "pm" then
+                -- a = userId, b = name, c = "text" | "sticker", d = payload
+                local label = tostring(b) .. " (خاص)"
+                if c == "text" then
+                    addMessage(privateMessages, label, tostring(d), false)
+                elseif c == "sticker" then
+                    local stickerId = toStickerId(d)
+                    if not stickerId then return end
+                    addMessage(privateMessages, label, "", false,
+                        toImage(stickerId))
+                end
+
+                if not privatePartner or privatePartner.userId ~= a then
+                    privatePartner = {userId = a, name = tostring(b)}
+                end
+                updatePlaceholder()
+                if currentTab ~= "خاص" then
+                    notify("رسالة خاصة من " .. tostring(b))
+                end
+
+            elseif kind == "info" then
+                notify(tostring(a))
+            end
+        end
+    )
+
+    -- Tell the server this player is running NOVA (so others can invite them)
+    event:FireServer("hello")
+end)
+
+-- Commands
+local function sendMessage()
+    local message = input.Text
+    if message:gsub("%s", "") == "" then return end
+
+    local command, rest = message:match("^(%S+)%s*(.*)$")
+    command = command and string.lower(command) or ""
+
+    if command == "/help" then
+        notify("/rgbname | /name اسم | /clear")
+        input.Text = ""
+        return
+    elseif command == "/rgbname" then
+        rgbNameEnabled = not rgbNameEnabled
+        refreshOwnNames()
+        notify(rgbNameEnabled and "RGB للاسم: ON" or "RGB للاسم: OFF")
+        input.Text = ""
+        return
+    elseif command == "/name" then
+        local value = (rest or ""):match("^%s*(.-)%s*$")
+        if value and value ~= "" then
+            displayName = value:sub(1, 24)
+            nameInput.Text = displayName
+            notify("تم تغيير الاسم داخل الواجهة")
+        else
+            notify("اكتب الاسم بعد /name")
+        end
+        input.Text = ""
+        return
+    elseif command == "/clear" then
+        clearList(currentTab == "عام" and publicMessages or privateMessages)
+        notify("تم مسح الرسائل الظاهرة")
+        input.Text = ""
+        return
+    end
+
+    if currentTab == "خاص" then
+        if not privatePartner then
+            notify("اضغط + واختر لاعب لبدء محادثة خاصة")
+            return
+        end
+        addMessage(privateMessages, displayName, message, true)
+        if chatEvent then
+            chatEvent:FireServer("pm", privatePartner.userId, "text",
+                displayName, message)
+        end
+    else
+        -- Public: show it to yourself right away, then send to the server
+        addMessage(publicMessages, displayName, message, true)
+        showLocalBubble(message, nil, player)
+        if chatEvent then
+            chatEvent:FireServer("text", displayName, message)
+        end
+    end
+
+    input.Text = ""
+    stickerPanel.Visible = false
+end
+
+sendButton.Activated:Connect(sendMessage)
+input.FocusLost:Connect(function(enterPressed)
+    if enterPressed then sendMessage() end
+end)
+
+-- Open/close
+local originalPosition = main.Position
+
+local function openChat()
+    if busy or opened then return end
+    busy = true
+    opened = true
+    main.Visible = true
+    main.Position = UDim2.new(0, -main.AbsoluteSize.X - 20, 0.5, 0)
+    toggle.Visible = false
+
+    tween(main, 0.35, {Position = originalPosition}).Completed:Connect(function()
+        busy = false
+    end)
+end
+
+local function closeChat()
+    if busy or not opened then return end
+    busy = true
+    opened = false
+    settingsPanel.Visible = false
+    stickerPanel.Visible = false
+    if playersPanel then playersPanel.Visible = false end
+
+    tween(main, 0.3, {
+        Position = UDim2.new(0, -main.AbsoluteSize.X - 20, 0.5, 0)
+    }).Completed:Connect(function()
+        main.Visible = false
+        toggle.Visible = true
+        busy = false
+    end)
+end
+
+closeButton.Activated:Connect(closeChat)
+toggle.Activated:Connect(openChat)
+
+-- Drag floating icon
+local dragging = false
+local dragStart
+local buttonStart
+
+toggle.InputBegan:Connect(function(obj)
+    if obj.UserInputType == Enum.UserInputType.MouseButton1
+        or obj.UserInputType == Enum.UserInputType.Touch then
+        dragging = true
+        dragStart = obj.Position
+        buttonStart = toggle.Position
+    end
+end)
+
+connections[#connections + 1] = UserInputService.InputChanged:Connect(function(obj)
+    if not dragging then return end
+
+    if obj.UserInputType == Enum.UserInputType.MouseMovement
+        or obj.UserInputType == Enum.UserInputType.Touch then
+        local delta = obj.Position - dragStart
+        toggle.Position = UDim2.new(
+            buttonStart.X.Scale, buttonStart.X.Offset + delta.X,
+            buttonStart.Y.Scale, buttonStart.Y.Offset + delta.Y
+        )
+    end
+end)
+
+connections[#connections + 1] = UserInputService.InputEnded:Connect(function(obj)
+    if obj.UserInputType == Enum.UserInputType.MouseButton1
+        or obj.UserInputType == Enum.UserInputType.Touch then
+        dragging = false
+    end
+end)
+
+-- Responsive layout
+local function resize()
+    local camera = workspace.CurrentCamera
+    if not camera then return end
+
+    local viewport = camera.ViewportSize
+    if viewport.X < 600 then
+        local width = math.max(260, math.min(viewport.X - 24, 390))
+        local height = math.max(300, math.min(430, viewport.Y - 50))
+        main.Size = UDim2.fromOffset(width, height)
+        toggle.Size = UDim2.fromOffset(60, 60)
+    else
+        main.Size = UDim2.fromOffset(365, 430)
+        toggle.Size = UDim2.fromOffset(58, 58)
+    end
+end
+
+resize()
+
+local function connectCamera()
+    local camera = workspace.CurrentCamera
+    if camera then
+        connections[#connections + 1] =
+            camera:GetPropertyChangedSignal("ViewportSize"):Connect(resize)
+    end
+end
+
+connectCamera()
+connections[#connections + 1] = workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
+    task.defer(connectCamera)
+    task.defer(resize)
+end)
+
+-- Theme animation: flowing rainbow (interface RGB) + rainbow names (/rgbname)
+local animTimer = 0
+local namePhase = 0
+
+connections[#connections + 1] = RunService.Heartbeat:Connect(function(dt)
+    animTimer += dt
+    if animTimer < 0.033 then return end
+    local step = animTimer
+    animTimer = 0
+
+    if rgbEnabled then
+        hue = (hue + step * 0.18) % 1
+        rgbSpin = (rgbSpin + step * 110) % 360
+        accent = Color3.fromHSV(hue, 0.8, 1)
+
+        local sequence = rainbowSequence(hue)
+        for _, item in ipairs(themeGradients) do
+            local gradient = item.gradient
+            if gradient.Parent then
+                gradient.Color = sequence
+                gradient.Rotation = item.spin and rgbSpin or 0
+            end
+        end
+
+        settingsButton.TextColor3 = accent
+        stickerButton.TextColor3 = accent
+    end
+
+    if rgbNameEnabled and #ownNames > 0 then
+        namePhase = (namePhase + step * 0.35) % 1
+        local sequence = rainbowSequence(namePhase)
+        for _, entry in ipairs(ownNames) do
+            if entry.label.Parent then
+                entry.gradient.Color = sequence
+            end
+        end
+    end
+end)
+
+applyTheme()
+notify("مرحبًا بك في NOVA CHAT ✨")
+
+task.delay(3.2, function()
+    notify("صنع من قبل ربيع | Rabee1258")
+end)
+
+addMessage(publicMessages, "NOVA", "تم تشغيل الواجهة.", false)
+-- NOVA CHAT SERVER
+-- Place as a Script (NOT LocalScript) in ServerScriptService.
+-- Creates the RemoteEvent, broadcasts public chat, and handles private chat
+-- (players list, invitations, private messages).
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local TextService = game:GetService("TextService")
+
+local EVENT_NAME = "NovaChatEvent"
+local MAX_MESSAGE = 200 -- characters
+local MAX_NAME = 24 -- characters
+local COOLDOWN = 0.6 -- seconds between chat messages per player
+local INVITE_TTL = 60 -- seconds an invitation stays valid
+
+local event = ReplicatedStorage:FindFirstChild(EVENT_NAME)
+if not event then
+    event = Instance.new("RemoteEvent")
+    event.Name = EVENT_NAME
+    event.Parent = ReplicatedStorage
+end
+
+local active = {}   -- [player] = true  (players running NOVA)
+local invites = {}  -- invites[target][sender] = time
+local sessions = {} -- sessions[a][b] = true (accepted private chats)
+local lastAction = {} -- lastAction[player][key] = time
+
+local function throttle(player, key, seconds)
+    local now = os.clock()
+    lastAction[player] = lastAction[player] or {}
+    local last = lastAction[player][key]
+    if last and now - last < seconds then return false end
+    lastAction[player][key] = now
+    return true
+end
+
+-- Trim, remove control characters, limit length (UTF-8 safe for Arabic)
+local function clean(text, maxLength)
+    if typeof(text) ~= "string" then return nil end
+
+    text = text:gsub("%c", " ")
+    text = text:match("^%s*(.-)%s*$")
+    if text == "" then return nil end
+
+    local length = utf8.len(text)
+    if not length then return nil end
+
+    if length > maxLength then
+        local cut = utf8.offset(text, maxLength + 1)
+        text = text:sub(1, cut - 1)
+    end
+
+    return text
+end
+
+-- Roblox text filter (required for any chat text shown to other players)
+-- target = nil -> public chat, target = player -> private chat to that player
+local function filterText(text, sender, target)
+    local ok, result = pcall(function()
+        if target then
+            local filtered = TextService:FilterStringAsync(
+                text, sender.UserId, Enum.TextFilterContext.PrivateChat)
+            return filtered:GetChatForUserAsync(target.UserId)
+        end
+        local filtered = TextService:FilterStringAsync(
+            text, sender.UserId, Enum.TextFilterContext.PublicChat)
+        return filtered:GetNonChatStringForBroadcastAsync()
+    end)
+
+    if ok then return result end
+    warn("NOVA chat: text filter failed -> message not sent:", result)
+    return nil
+end
+
+-- Custom display names are filtered too
+local function resolveName(sender, rawName, target)
+    local name = clean(rawName, MAX_NAME) or sender.DisplayName
+    if name ~= sender.DisplayName then
+        name = filterText(name, sender, target)
+    end
+    return name
+end
+
+local function validStickerId(payload)
+    return typeof(payload) == "string"
+        and #payload <= 20
+        and payload:match("^%d+$") ~= nil
+end
+
+-- Send to everyone except the sender (the sender already sees it locally)
+local function broadcast(sender, ...)
+    for _, other in ipairs(Players:GetPlayers()) do
+        if other ~= sender then
+            event:FireClient(other, ...)
+        end
+    end
+end
+
+local function removePlayer(leaving)
+    active[leaving] = nil
+    invites[leaving] = nil
+    sessions[leaving] = nil
+    lastAction[leaving] = nil
+
+    for _, pending in pairs(invites) do
+        pending[leaving] = nil
+    end
+    for _, partners in pairs(sessions) do
+        partners[leaving] = nil
+    end
+end
+
+local function getTarget(userId)
+    if typeof(userId) ~= "number" then return nil end
+    return Players:GetPlayerByUserId(userId)
+end
+
+event.OnServerEvent:Connect(function(sender, kind, a, b, c, d)
+    if kind == "hello" then
+        active[sender] = true
+
+    elseif kind == "bye" then
+        removePlayer(sender)
+
+    elseif kind == "list" then
+        if not throttle(sender, "list", 1) then return end
+        local list = {}
+        for _, other in ipairs(Players:GetPlayers()) do
+            if other ~= sender and active[other] then
+                table.insert(list, {id = other.UserId, name = other.DisplayName})
+            end
+        end
+        event:FireClient(sender, "players", list)
+
+    elseif kind == "invite" then
+        local target = getTarget(a)
+        if not target or target == sender or not active[target] then
+            event:FireClient(sender, "info", "اللاعب غير متاح")
+            return
+        end
+        if not throttle(sender, "invite" .. target.UserId, 5) then return end
+
+        invites[target] = invites[target] or {}
+        invites[target][sender] = os.clock()
+
+        event:FireClient(target, "invite", sender.UserId, sender.DisplayName)
+        event:FireClient(sender, "info", "تم إرسال الدعوة إلى " .. target.DisplayName)
+
+    elseif kind == "accept" then
+        local inviter = getTarget(a)
+        local sentAt = inviter and invites[sender] and invites[sender][inviter]
+        if not sentAt or os.clock() - sentAt > INVITE_TTL or not active[inviter] then
+            event:FireClient(sender, "info", "انتهت الدعوة")
+            return
+        end
+        invites[sender][inviter] = nil
+
+        sessions[sender] = sessions[sender] or {}
+        sessions[inviter] = sessions[inviter] or {}
+        sessions[sender][inviter] = true
+        sessions[inviter][sender] = true
+
+        event:FireClient(inviter, "privateStart", sender.UserId, sender.DisplayName)
+        event:FireClient(sender, "privateStart", inviter.UserId, inviter.DisplayName)
+
+    elseif kind == "decline" then
+        local inviter = getTarget(a)
+        if inviter and invites[sender] and invites[sender][inviter] then
+            invites[sender][inviter] = nil
+            event:FireClient(inviter, "declined", sender.UserId, sender.DisplayName)
+        end
+
+    elseif kind == "pm" then
+        -- a = target userId, b = "text" | "sticker", c = name, d = payload
+        local target = getTarget(a)
+        if not target or not (sessions[sender] and sessions[sender][target]) then
+            event:FireClient(sender, "info", "لا توجد محادثة خاصة مع هذا اللاعب")
+            return
+        end
+        if not throttle(sender, "chat", COOLDOWN) then return end
+
+        local name = resolveName(sender, c, target)
+        if not name then return end
+
+        if b == "text" then
+            local text = clean(d, MAX_MESSAGE)
+            if not text then return end
+            text = filterText(text, sender, target)
+            if not text then return end
+            event:FireClient(target, "pm", sender.UserId, name, "text", text)
+
+        elseif b == "sticker" then
+            if not validStickerId(d) then return end
+            event:FireClient(target, "pm", sender.UserId, name, "sticker", d)
+        end
+
+    elseif kind == "text" then
+        -- a = name, b = message
+        if not throttle(sender, "chat", COOLDOWN) then return end
+
+        local name = resolveName(sender, a, nil)
+        if not name then return end
+
+        local text = clean(b, MAX_MESSAGE)
+        if not text then return end
+        text = filterText(text, sender, nil)
+        if not text then return end
+
+        broadcast(sender, "text", sender.UserId, name, text)
+
+    elseif kind == "sticker" then
+        -- a = name, b = sticker id
+        if not throttle(sender, "chat", COOLDOWN) then return end
+        if not validStickerId(b) then return end
+
+        local name = resolveName(sender, a, nil)
+        if not name then return end
+
+        broadcast(sender, "sticker", sender.UserId, name, b)
+    end
+end)
+
+Players.PlayerRemoving:Connect(removePlayer)
