@@ -1,7 +1,6 @@
--- NOVA CHAT v10 - STANDALONE (ملف واحد جاهز)
--- شغّله مباشرة في الـ Executor، أو حطه LocalScript في StarterPlayerScripts.
--- لا يحتاج سكربت سيرفر. الشات العام بينك وبين صاحبك يمر عبر ntfy.sh.
--- إذا صار أي خطأ يظهر لك إشعار على الشاشة بنص الخطأ.
+-- NOVA CHAT v12 - STANDALONE (ملف واحد جاهز)
+-- شغّله مباشرة في الـ Executor، أو LocalScript في StarterPlayerScripts.
+-- الشات العام يمر عبر ntfy.sh | أي خطأ يظهر لك كإشعار على الشاشة.
 
 local StarterGui = game:GetService("StarterGui")
 
@@ -24,51 +23,113 @@ end
 notifyCore("NOVA", "بدأ التشغيل...")
 
 local ok, err = xpcall(function()
--- NOVA CHAT v8 - RABEE OWNER EDITION (Relay edition)
--- LocalScript: StarterPlayer > StarterPlayerScripts (في لعبتك)
--- أو شغّله مباشرة بالـ Executor في أي لعبة.
---
--- * إذا وُجد NovaChatServer في اللعبة يستخدمه (RemoteEvent).
--- * إذا ما وُجد (ألعاب غيرك) يستخدم وسيط ntfy.sh للشات العام بينك وبين صاحبك.
---   لازم أنت وصاحبك تحطون نفس ROOM بالضبط.
 
 local Players = game:GetService("Players")
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
 local TeleportService = game:GetService("TeleportService")
 local RunService = game:GetService("RunService")
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local HttpService = game:GetService("HttpService")
+local ContextActionService = game:GetService("ContextActionService")
 
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
 
 -- =====================================================
--- الحسابات المسموح لها تشغّل السكربت (بالاسم، بدون حساسية حروف)
+-- الإعدادات
 -- =====================================================
-local ALLOWED = {
-    ["rabee1258"] = "OWNER",
-    ["rabee1258_3"] = "ADMIN",
-    ["ahem_9995"] = "ADMIN",
-}
--- داخل Studio يشتغل لأي اسم (لأن اسم اللاعب في الاختبار يكون Player1 مثلًا)
-local role = ALLOWED[string.lower(player.Name)]
-    or ALLOWED[string.lower(player.DisplayName)]
-    or (RunService:IsStudio() and "OWNER")
-if not role then
-    local msg = "الحساب غير مسموح: " .. player.Name .. " / " .. player.DisplayName
-    warn("NOVA: " .. msg)
-    notifyCore("NOVA", msg)
-    return
+-- اسم الغرفة: كلمة سرية طويلة (حروف إنجليزية وأرقام فقط)، لازم الكل يحط نفسها
+local ROOM = "nova_ABC123xyz"
+
+-- أغنية المقدمة: حط رقم الصوت (Audio Asset ID). 0 = بدون صوت
+local SONG_ID = 0
+local SONG_START = 10   -- تبدأ الأغنية من الثانية 10 داخل الصوت
+local INTRO_TIME = 10   -- مدة الانميشن (وتنتهي الأغنية معه)
+local SONG_BPM = 120    -- إيقاع الأغنية (الانميشن ينبض معه)
+
+-- الرتب (بالاسم، بدون حساسية حروف). صاحب الماب يتعرف عليه تلقائيًا
+local OWNERS = { ["rabee1258"] = true }
+local ADMINS = { ["rabee1258_3"] = true, ["ahem_9995"] = true }
+
+-- =====================================================
+-- الرتب + الحظر
+-- =====================================================
+local CREATOR_ID = 0
+pcall(function()
+    if game.CreatorType == Enum.CreatorType.User then
+        CREATOR_ID = game.CreatorId
+    end
+end)
+
+local function roleOf(name, userId)
+    name = string.lower(tostring(name or ""))
+    if OWNERS[name] then return "OWNER" end
+    if CREATOR_ID ~= 0 and tonumber(userId) == CREATOR_ID then return "OWNER" end
+    if ADMINS[name] then return "ADMIN" end
+    return "USER"
 end
 
--- أين نضع الواجهة: gethui / CoreGui (للـ Executor) وإلا PlayerGui
+local function canModerate(senderRole, targetName, targetId)
+    if senderRole ~= "OWNER" and senderRole ~= "ADMIN" then return false end
+    local targetRole = roleOf(targetName, targetId)
+    if targetRole == "OWNER" then return false end
+    if targetRole == "ADMIN" and senderRole ~= "OWNER" then return false end
+    return true
+end
+
+local bans = {} -- [userIdString] = name
+
+local function applyModEvent(d, banTable)
+    local senderRole = roleOf(d.un, d.u)
+    if d.k == "ban" then
+        if canModerate(senderRole, d.tn, d.t) then
+            banTable[tostring(d.t)] = tostring(d.tn or "?")
+            return true
+        end
+    elseif d.k == "unban" then
+        if senderRole == "OWNER" or senderRole == "ADMIN" then
+            banTable[tostring(d.t)] = nil
+            return true
+        end
+    end
+    return false
+end
+
+local role = roleOf(player.Name, player.UserId)
+if RunService:IsStudio() then role = "OWNER" end
+
+local httpReq = (syn and syn.request) or (http and http.request)
+    or http_request or request or (fluxus and fluxus.request)
+local RELAY_URL = "https://ntfy.sh/" .. ROOM
+
+-- فحص الحظر قبل التشغيل (ntfy يحتفظ بالرسائل ~12 ساعة)
+if httpReq then
+    pcall(function()
+        local res = httpReq({Url = RELAY_URL .. "/json?poll=1&since=all", Method = "GET"})
+        if res and res.Body then
+            for line in tostring(res.Body):gmatch("[^\n]+") do
+                local okL, obj = pcall(HttpService.JSONDecode, HttpService, line)
+                if okL and type(obj) == "table" and obj.event == "message" then
+                    local okD, d = pcall(HttpService.JSONDecode, HttpService, tostring(obj.message))
+                    if okD and type(d) == "table" then
+                        applyModEvent(d, bans)
+                    end
+                end
+            end
+        end
+    end)
+    if bans[tostring(player.UserId)] then
+        notifyCore("NOVA", "تم حظرك من استخدام السكربت 🔨")
+        return
+    end
+end
+
+-- أين نضع الواجهة
 local function pickGuiParent()
-    -- داخل Studio أو اللعبة العادية: PlayerGui دائمًا
     if RunService:IsStudio() then return playerGui end
     if gethui then
-        local ok, result = pcall(gethui)
-        if ok and result then return result end
+        local okH, result = pcall(gethui)
+        if okH and result then return result end
     end
     return playerGui
 end
@@ -79,12 +140,6 @@ for _, container in ipairs({playerGui, guiParent}) do
     local old = container:FindFirstChild("NOVAChat")
     if old then old:Destroy() end
 end
-
--- =====================================================
--- اسم الغرفة | غيّره لكلمة سرية طويلة (حروف إنجليزية وأرقام فقط)
--- وصاحبك يحط نفس الاسم بالضبط
--- =====================================================
-local ROOM = "nova_ABC123xyz"
 
 local GOLD = Color3.fromRGB(212, 175, 55)
 local BLACK = Color3.fromRGB(9, 9, 12)
@@ -98,11 +153,6 @@ local GOLD_DARK = Color3.fromRGB(150, 112, 24)
 
 -- =====================================================
 -- STICKERS | ضع أكواد الملصقات هنا
--- أضف رقم الصورة بين الأقواس، كل كود بسطر وفاصلة بعده.
--- يشتغل مع Decal ID و Image ID والرابط الكامل (يتم أخذ الرقم تلقائيًا).
--- مثال:
---     "rbxassetid://1234567890",
---     1234567890,
 -- =====================================================
 local STICKERS = {
     8373881910,
@@ -120,12 +170,12 @@ local busy = false
 local hue = 0
 local noticeId = 0
 local activeBubbles = {}
-local chatEvent -- RemoteEvent or relay, found asynchronously below
-local privatePartner -- {userId, name} of the current private chat
-local playersPanel -- created later (players list for the + button)
-local connections = {} -- global connections, disconnected on shutdown
+local chatEvent
+local privatePartner
+local playersPanel
+local connections = {}
+local introFinished = false
 
--- Extract the numeric asset id from a number / "rbxassetid://123" / a URL
 local function toStickerId(raw)
     local digits = tostring(raw):match("%d+")
     if digits and #digits <= 20 then
@@ -134,7 +184,6 @@ local function toStickerId(raw)
     return nil
 end
 
--- Thumbnail URL works for both Decal IDs and Image IDs
 local function toImage(stickerId)
     return "rbxthumb://type=Asset&id=" .. stickerId .. "&w=420&h=420"
 end
@@ -149,26 +198,37 @@ local function make(class, props, parent)
 end
 
 local function round(obj, radius)
-    make("UICorner", {
-        CornerRadius = UDim.new(0, radius or 9)
-    }, obj)
+    make("UICorner", {CornerRadius = UDim.new(0, radius or 9)}, obj)
 end
 
 local function outline(obj, color, thickness)
-    return make("UIStroke", {
-        Color = color or accent,
-        Thickness = thickness or 1
-    }, obj)
+    return make("UIStroke", {Color = color or accent, Thickness = thickness or 1}, obj)
 end
 
--- ===== Theme system: black & gold sheen, flowing rainbow when RGB is on =====
+local function tweenWith(obj, info, props)
+    local animation = TweenService:Create(obj, info, props)
+    animation:Play()
+    return animation
+end
+
+local function tween(obj, duration, props)
+    return tweenWith(obj, TweenInfo.new(duration, Enum.EasingStyle.Quint,
+        Enum.EasingDirection.Out), props)
+end
+
+local function badge(r)
+    if r == "OWNER" then return "👑 " end
+    if r == "ADMIN" then return "🛡 " end
+    return ""
+end
+
+-- ===== Theme system =====
 local goldSheen = ColorSequence.new({
     ColorSequenceKeypoint.new(0, GOLD_LIGHT),
     ColorSequenceKeypoint.new(0.5, GOLD),
     ColorSequenceKeypoint.new(1, GOLD_DARK)
 })
 
--- First and last colors match, so the rainbow loops smoothly
 local function rainbowSequence(phase)
     local steps = 6
     local keys = {}
@@ -181,7 +241,7 @@ local function rainbowSequence(phase)
     return ColorSequence.new(keys)
 end
 
-local themeGradients = {} -- gradients that follow gold <-> rainbow
+local themeGradients = {}
 local rgbSpin = 0
 
 local function themed(parent, rotation, spin)
@@ -197,20 +257,17 @@ local function themed(parent, rotation, spin)
     return gradient
 end
 
--- Glowing border (gold sheen, spinning rainbow in RGB mode)
 local function themedOutline(obj, thickness)
     local stroke = outline(obj, WHITE, thickness)
     themed(stroke, 45, true)
     return stroke
 end
 
--- Gold metallic button fill
 local function goldFill(button)
     button.BackgroundColor3 = WHITE
     return themed(button, 90)
 end
 
--- Thin faint gold border
 local function softOutline(obj, transparency)
     return make("UIStroke", {
         Color = GOLD,
@@ -219,15 +276,20 @@ local function softOutline(obj, transparency)
     }, obj)
 end
 
-local function tween(obj, duration, props)
-    local animation = TweenService:Create(
-        obj,
-        TweenInfo.new(duration, Enum.EasingStyle.Quint,
-            Enum.EasingDirection.Out),
-        props
-    )
-    animation:Play()
-    return animation
+local function clip(text, maxLen)
+    text = tostring(text or "")
+    local len = utf8.len(text)
+    if not len then return text:sub(1, maxLen) end
+    if len > maxLen then
+        return text:sub(1, utf8.offset(text, maxLen + 1) - 1)
+    end
+    return text
+end
+
+local function newId()
+    local okG, guid = pcall(HttpService.GenerateGUID, HttpService, false)
+    if okG and guid then return guid:sub(1, 13) end
+    return tostring(player.UserId) .. tostring(os.time()) .. tostring(math.random(1000, 9999))
 end
 
 local gui = make("ScreenGui", {
@@ -242,17 +304,25 @@ if not pcall(function() gui.Parent = guiParent end) or not gui.Parent then
     gui.Parent = playerGui
 end
 
--- Main window
+-- =====================================================
+-- Main window (مخفي حتى تنتهي المقدمة)
+-- =====================================================
+local BASE_W, BASE_H = 365, 450
+
 local main = make("Frame", {
     Name = "Main",
-    AnchorPoint = Vector2.new(0, 0.5),
-    Position = UDim2.new(0, 18, 0.5, 0),
-    Size = UDim2.fromOffset(365, 450),
+    AnchorPoint = Vector2.new(0, 0),
+    Position = UDim2.new(0, 18, 0.5, -math.floor(BASE_H / 2)),
+    Size = UDim2.fromOffset(BASE_W, BASE_H),
     BackgroundColor3 = PANEL,
     BorderSizePixel = 0,
     ClipsDescendants = false,
-    Active = true
+    Active = true,
+    Visible = false
 }, gui)
+
+local originalPosition = main.Position
+local mainScale = make("UIScale", {Scale = 1}, main)
 
 round(main, 15)
 make("UIGradient", {
@@ -261,40 +331,60 @@ make("UIGradient", {
 }, main)
 local mainStroke = themedOutline(main, 2)
 
--- Header
 local header = make("TextLabel", {
     Name = "Header",
     Position = UDim2.fromOffset(12, 19),
     Size = UDim2.new(1, -105, 0, 27),
     BackgroundTransparency = 1,
     Text = "NOVA CHAT",
-    TextColor3 = GOLD,
+    TextColor3 = WHITE,
     Font = Enum.Font.GothamBold,
     TextSize = 21,
     TextXAlignment = Enum.TextXAlignment.Left,
     Active = true,
     ZIndex = 5
 }, main)
-
-header.TextColor3 = WHITE
 themed(header, 90)
 
--- Owner name above NOVA CHAT
+-- Connection status dot (next to the title)
+local STATUS_COLORS = {
+    connecting = Color3.fromRGB(235, 170, 50),
+    online = Color3.fromRGB(80, 210, 120),
+    offline = Color3.fromRGB(220, 80, 80)
+}
+local statusDot = make("Frame", {
+    Name = "StatusDot",
+    Position = UDim2.fromOffset(140, 29),
+    Size = UDim2.fromOffset(8, 8),
+    BackgroundColor3 = STATUS_COLORS.connecting,
+    BorderSizePixel = 0,
+    ZIndex = 6
+}, main)
+round(statusDot, 4)
+
+local function placeStatusDot()
+    statusDot.Position = UDim2.fromOffset(12 + header.TextBounds.X + 8, 29)
+end
+header:GetPropertyChangedSignal("TextBounds"):Connect(placeStatusDot)
+placeStatusDot()
+
+local function setStatus(state)
+    tween(statusDot, 0.3, {BackgroundColor3 = STATUS_COLORS[state] or STATUS_COLORS.offline})
+end
+
 local ownerLabel = make("TextLabel", {
     Name = "OwnerLabel",
     Position = UDim2.fromOffset(13, 3),
     Size = UDim2.new(1, -110, 0, 16),
     BackgroundTransparency = 1,
-    Text = (role == "OWNER") and "Rabee1258 | THE OWNER"
-        or "Rabee1258_3 | FRIEND",
-    TextColor3 = GOLD,
+    Text = player.Name .. " | " .. (role == "OWNER" and "THE OWNER"
+        or role == "ADMIN" and "ADMIN" or "MEMBER"),
+    TextColor3 = WHITE,
     Font = Enum.Font.GothamBold,
     TextSize = 10,
     TextXAlignment = Enum.TextXAlignment.Left,
     ZIndex = 6
 }, main)
-
-ownerLabel.TextColor3 = WHITE
 themed(ownerLabel, 90)
 
 local closeButton = make("TextButton", {
@@ -325,23 +415,12 @@ local settingsButton = make("TextButton", {
 }, main)
 round(settingsButton, 9)
 
--- Drag main window from the top header
+do
+-- Drag main window from the header
 local draggingMain = false
 local mainDragStart
 local mainStartPosition
 local dragInput
-
-local function updateMainDrag(inputObject)
-    if not draggingMain or not mainDragStart then return end
-
-    local delta = inputObject.Position - mainDragStart
-    main.Position = UDim2.new(
-        mainStartPosition.X.Scale,
-        mainStartPosition.X.Offset + delta.X,
-        mainStartPosition.Y.Scale,
-        mainStartPosition.Y.Offset + delta.Y
-    )
-end
 
 header.InputBegan:Connect(function(obj)
     if obj.UserInputType == Enum.UserInputType.MouseButton1
@@ -349,7 +428,6 @@ header.InputBegan:Connect(function(obj)
         draggingMain = true
         mainDragStart = obj.Position
         mainStartPosition = main.Position
-
         obj.Changed:Connect(function()
             if obj.UserInputState == Enum.UserInputState.End then
                 draggingMain = false
@@ -366,13 +444,18 @@ header.InputChanged:Connect(function(obj)
 end)
 
 connections[#connections + 1] = UserInputService.InputChanged:Connect(function(obj)
-    if draggingMain and (
+    if draggingMain and mainDragStart and (
         obj.UserInputType == Enum.UserInputType.MouseMovement
         or obj == dragInput
     ) then
-        updateMainDrag(obj)
+        local delta = obj.Position - mainDragStart
+        main.Position = UDim2.new(
+            mainStartPosition.X.Scale, mainStartPosition.X.Offset + delta.X,
+            mainStartPosition.Y.Scale, mainStartPosition.Y.Offset + delta.Y
+        )
     end
 end)
+end
 
 -- Tabs
 local publicTab = make("TextButton", {
@@ -401,7 +484,6 @@ local privateTab = make("TextButton", {
 round(privateTab, 9)
 local privateTabGradient = themed(privateTab, 90)
 
--- "+" button above the Private tab: invite players to a private chat
 local plusButton = make("TextButton", {
     Name = "PlusButton",
     Position = UDim2.new(0.5, 4, 0, 16),
@@ -412,11 +494,25 @@ local plusButton = make("TextButton", {
     TextColor3 = BLACK,
     Font = Enum.Font.GothamBold,
     TextSize = 22,
-    Visible = false, -- shown only in the Private tab
+    Visible = false,
     ZIndex = 7
 }, main)
 round(plusButton, 8)
 goldFill(plusButton)
+
+-- Resize grip (bottom-right corner)
+local grip = make("TextButton", {
+    Name = "ResizeGrip",
+    AnchorPoint = Vector2.new(1, 1),
+    Position = UDim2.new(1, -1, 1, -1),
+    Size = UDim2.fromOffset(16, 16),
+    BackgroundTransparency = 1,
+    Text = "◢",
+    TextColor3 = GOLD,
+    TextSize = 13,
+    Font = Enum.Font.GothamBold,
+    ZIndex = 15
+}, main)
 
 -- Message lists
 local function createMessageList(name)
@@ -484,30 +580,22 @@ local function notify(message)
     notificationStroke.Transparency = 0
     notification.Visible = true
 
-    tween(notification, 0.3, {
-        Position = UDim2.new(1, -12, 0, 12)
-    })
+    tween(notification, 0.3, {Position = UDim2.new(1, -12, 0, 12)})
 
     task.delay(2.8, function()
         if id ~= noticeId or not notification.Parent then return end
-
         local fade = tween(notification, 0.35, {
             BackgroundTransparency = 1,
             TextTransparency = 1
         })
         tween(notificationStroke, 0.35, {Transparency = 1})
-
         fade.Completed:Connect(function()
-            if id == noticeId then
-                notification.Visible = false
-            end
+            if id == noticeId then notification.Visible = false end
         end)
     end)
 end
 
--- Message rows
--- Names of your own messages. /rgbname turns their rainbow on/off at any time,
--- no matter if the interface RGB (settings) is on or off.
+-- Own names (rainbow with /rgbname)
 local ownNames = {}
 
 local function styleOwnName(entry)
@@ -538,32 +626,13 @@ local function registerOwnName(label, gradient)
     styleOwnName(entry)
 end
 
--- ===== Message helpers =====
-local msgs = {}          -- [id] = entry (synced public messages)
-local openMenu           -- assigned below (right-click / dots menu)
-local relayPost          -- assigned when the relay connects
-local refreshPinBar      -- assigned below
-local editingId          -- id of the message being edited
-local pinnedData         -- {id, name, text} of the pinned message
+local msgs = {}
+local openMenu
+local relayPost
+local refreshPinBar
+local editingId
+local pinnedData
 
--- Cut text to N characters without breaking Arabic / emoji (UTF-8 safe)
-local function clip(text, maxLen)
-    text = tostring(text or "")
-    local len = utf8.len(text)
-    if not len then return text:sub(1, maxLen) end
-    if len > maxLen then
-        return text:sub(1, utf8.offset(text, maxLen + 1) - 1)
-    end
-    return text
-end
-
-local function newId()
-    local ok, guid = pcall(HttpService.GenerateGUID, HttpService, false)
-    if ok and guid then return guid:sub(1, 13) end
-    return tostring(player.UserId) .. tostring(os.time()) .. tostring(math.random(1000, 9999))
-end
-
--- meta (optional): {id=, authorId=, synced=true, stickerId=}
 local function addMessage(list, name, message, isOwn, imageId, meta)
     local row = make("Frame", {
         BackgroundColor3 = Color3.fromRGB(26, 24, 31),
@@ -581,7 +650,6 @@ local function addMessage(list, name, message, isOwn, imageId, meta)
         PaddingBottom = UDim.new(0, 8)
     }, row)
 
-    -- Layout lives in a body frame so the dots button can sit on top freely
     local body = make("Frame", {
         BackgroundTransparency = 1,
         Size = UDim2.new(1, 0, 0, 0),
@@ -649,6 +717,23 @@ local function addMessage(list, name, message, isOwn, imageId, meta)
     }
     if entry.id then msgs[entry.id] = entry end
 
+    local timeLabel = make("TextLabel", {
+        BackgroundTransparency = 1,
+        AutomaticSize = Enum.AutomaticSize.X,
+        Position = UDim2.new(1, 6, 0, 3),
+        Size = UDim2.fromOffset(0, 14),
+        Text = os.date("%H:%M"),
+        TextColor3 = MUTED,
+        TextSize = 10,
+        Font = Enum.Font.Gotham,
+        TextTransparency = 1
+    }, nameLabel)
+    if isOwn then row.BackgroundColor3 = Color3.fromRGB(37, 32, 22) end
+    if name == "NOVA" then
+        row.BackgroundColor3 = Color3.fromRGB(22, 21, 27)
+        if textLabel then textLabel.TextColor3 = MUTED end
+    end
+
     if isOwn then
         local nameGradient = make("UIGradient", {
             Color = rainbowSequence(0),
@@ -657,14 +742,12 @@ local function addMessage(list, name, message, isOwn, imageId, meta)
         registerOwnName(nameLabel, nameGradient)
     end
 
-    -- PC: right-click opens the menu
     row.InputBegan:Connect(function(obj)
         if obj.UserInputType == Enum.UserInputType.MouseButton2 and openMenu then
             openMenu(entry, UserInputService:GetMouseLocation())
         end
     end)
 
-    -- Mobile: three dots button
     if UserInputService.TouchEnabled then
         local dots = make("TextButton", {
             AnchorPoint = Vector2.new(1, 0),
@@ -687,15 +770,14 @@ local function addMessage(list, name, message, isOwn, imageId, meta)
         end)
     end
 
-    -- Smooth fade-in
     local fade = 0.25
     tween(row, fade, {BackgroundTransparency = 0})
     tween(rowStroke, fade, {Transparency = 0.8})
     tween(nameLabel, fade, {TextTransparency = 0})
+    tween(timeLabel, fade, {TextTransparency = 0.2})
     if textLabel then tween(textLabel, fade, {TextTransparency = 0}) end
     if imageLabel then tween(imageLabel, fade, {ImageTransparency = 0}) end
 
-    -- Smooth scroll to the newest message
     task.defer(function()
         if not list.Parent then return end
         task.wait()
@@ -715,13 +797,16 @@ local function clearList(list)
     end
 end
 
--- Local speech bubble
+-- =====================================================
+-- فقاعات الكلام: تظهر وتختفي بسلاسة (Pop + Float)
+-- =====================================================
 local function showLocalBubble(message, imageId, target)
     target = target or player
+    if not gui.Parent then return end
 
     local previous = activeBubbles[target]
     if previous then
-        previous:Destroy()
+        previous.close(0.18)
         activeBubbles[target] = nil
     end
 
@@ -732,49 +817,88 @@ local function showLocalBubble(message, imageId, target)
     local bubble = make("BillboardGui", {
         Name = "NOVA_LocalBubble",
         Adornee = head,
-        Size = imageId and UDim2.fromOffset(110, 110) or UDim2.fromOffset(210, 62),
-        StudsOffset = Vector3.new(0, 3, 0),
+        Size = imageId and UDim2.fromOffset(120, 120) or UDim2.fromOffset(230, 70),
+        StudsOffset = Vector3.new(0, 2.4, 0),
         AlwaysOnTop = true,
-        MaxDistance = 45
+        MaxDistance = 60
     }, gui)
-    activeBubbles[target] = bubble
 
+    local holder = make("Frame", {
+        BackgroundTransparency = 1,
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.fromScale(0.5, 0.5),
+        Size = UDim2.fromScale(1, 1)
+    }, bubble)
+    local scale = make("UIScale", {Scale = 0.4}, holder)
+
+    local body
+    local showProps, hideProps
     if imageId then
-        local picture = make("ImageLabel", {
+        body = make("ImageLabel", {
             Size = UDim2.fromScale(1, 1),
             BackgroundColor3 = PANEL,
-            BackgroundTransparency = 0.1,
+            BackgroundTransparency = 1,
             Image = imageId,
+            ImageTransparency = 1,
             ScaleType = Enum.ScaleType.Fit
-        }, bubble)
-        round(picture, 12)
-        outline(picture, accent, 1)
-        task.delay(4, function()
+        }, holder)
+        showProps = {BackgroundTransparency = 0.1, ImageTransparency = 0}
+        hideProps = {BackgroundTransparency = 1, ImageTransparency = 1}
+    else
+        body = make("TextLabel", {
+            Size = UDim2.fromScale(1, 1),
+            BackgroundColor3 = PANEL,
+            BackgroundTransparency = 1,
+            Text = message,
+            TextColor3 = TEXT,
+            TextWrapped = true,
+            TextScaled = true,
+            TextTransparency = 1,
+            Font = Enum.Font.GothamBold
+        }, holder)
+        make("UITextSizeConstraint", {MaxTextSize = 16, MinTextSize = 8}, body)
+        make("UIPadding", {
+            PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10),
+            PaddingTop = UDim.new(0, 6), PaddingBottom = UDim.new(0, 6)
+        }, body)
+        showProps = {BackgroundTransparency = 0.05, TextTransparency = 0}
+        hideProps = {BackgroundTransparency = 1, TextTransparency = 1}
+    end
+    round(body, 12)
+    local stroke = make("UIStroke", {Color = accent, Thickness = 1.5, Transparency = 1}, body)
+
+    local alive = true
+    local handle = {}
+
+    handle.close = function(duration)
+        if not alive then return end
+        alive = false
+        if activeBubbles[target] == handle then activeBubbles[target] = nil end
+        duration = duration or 0.4
+        local info = TweenInfo.new(duration, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+        tweenWith(scale, info, {Scale = 0.75})
+        tweenWith(bubble, info, {StudsOffset = Vector3.new(0, 3.3, 0)})
+        tweenWith(body, info, hideProps)
+        tweenWith(stroke, info, {Transparency = 1})
+        task.delay(duration + 0.05, function()
             if bubble.Parent then bubble:Destroy() end
         end)
-        return
     end
+    activeBubbles[target] = handle
 
-    local label = make("TextLabel", {
-        Size = UDim2.fromScale(1, 1),
-        BackgroundColor3 = PANEL,
-        BackgroundTransparency = 0.05,
-        Text = message,
-        TextColor3 = TEXT,
-        TextWrapped = true,
-        TextSize = 14,
-        Font = Enum.Font.GothamBold
-    }, bubble)
-    round(label, 12)
-    outline(label, accent, 1)
+    -- ظهور ناعم
+    local inInfo = TweenInfo.new(0.45, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+    tweenWith(scale, inInfo, {Scale = 1})
+    tweenWith(bubble, inInfo, {StudsOffset = Vector3.new(0, 3, 0)})
+    tweenWith(body, TweenInfo.new(0.25), showProps)
+    tweenWith(stroke, TweenInfo.new(0.25), {Transparency = 0.2})
 
-    task.delay(4, function()
-        if bubble.Parent then bubble:Destroy() end
-    end)
+    local len = message and (utf8.len(message) or #message) or 0
+    local duration = imageId and 4 or math.clamp(2.5 + len * 0.05, 3, 7)
+    task.delay(duration, function() handle.close(0.45) end)
 end
 
--- Composer: a rounded card (input on top, actions in a footer row),
--- styled after the Astryx Chat Composer.
+-- Composer
 local composer = make("Frame", {
     Name = "Composer",
     AnchorPoint = Vector2.new(0, 1),
@@ -787,7 +911,6 @@ round(composer, 14)
 local composerStroke = themedOutline(composer, 1)
 composerStroke.Transparency = 0.6
 
--- Tap anywhere on the card to focus the input
 local focusArea = make("TextButton", {
     Size = UDim2.new(1, 0, 1, -36),
     BackgroundTransparency = 1,
@@ -813,11 +936,8 @@ local input = make("TextBox", {
     ZIndex = 2
 }, composer)
 
-focusArea.Activated:Connect(function()
-    input:CaptureFocus()
-end)
+focusArea.Activated:Connect(function() input:CaptureFocus() end)
 
--- Visible focus state: the card border becomes a solid, thicker ring
 input.Focused:Connect(function()
     tween(composerStroke, 0.18, {Thickness = 2, Transparency = 0})
 end)
@@ -825,7 +945,6 @@ input.FocusLost:Connect(function()
     tween(composerStroke, 0.25, {Thickness = 1, Transparency = 0.6})
 end)
 
--- Footer: stickers on the left, counter + round send button on the right
 local stickerButton = make("TextButton", {
     Position = UDim2.new(0, 8, 1, -34),
     Size = UDim2.fromOffset(92, 28),
@@ -870,8 +989,7 @@ round(sendButton, 15)
 goldFill(sendButton)
 local sendScale = make("UIScale", {Scale = 1}, sendButton)
 
--- Counter + dimmed send button while the box is empty
-local animLock = 0 -- while the send animation runs, don't touch the arrow
+local animLock = 0
 
 local function updateComposer()
     local text = input.Text
@@ -896,34 +1014,20 @@ end
 
 input:GetPropertyChangedSignal("Text"):Connect(updateComposer)
 
--- =====================================================
--- Send animation: springy button, ripple ring, arrow launch,
--- and the message "lifting off" from the box into the list.
--- =====================================================
-local function tweenWith(obj, info, props)
-    local animation = TweenService:Create(obj, info, props)
-    animation:Play()
-    return animation
-end
-
 local SPRING = TweenInfo.new(0.38, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
 local SMOOTH = TweenInfo.new(0.45, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
 local FADE_IN = TweenInfo.new(0.25, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
 local FADE_OUT = TweenInfo.new(0.28, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
 
--- text: message to fly into the list (nil = button animation only)
--- targetList: the list the message lands in
 local function playSendAnimation(text, targetList)
     if not gui.Parent then return end
 
     pcall(function()
         animLock = os.clock() + 0.5
 
-        -- 1) squeeze the button, then spring back
         sendScale.Scale = 0.78
         tweenWith(sendScale, SPRING, {Scale = 1})
 
-        -- 2) ripple ring expanding from the button
         local ring = make("Frame", {
             AnchorPoint = Vector2.new(0.5, 0.5),
             Position = UDim2.new(1, -23, 1, -21),
@@ -933,15 +1037,12 @@ local function playSendAnimation(text, targetList)
         }, composer)
         round(ring, 40)
         local ringStroke = make("UIStroke", {
-            Color = GOLD_LIGHT,
-            Thickness = 2.5,
-            Transparency = 0.05
+            Color = GOLD_LIGHT, Thickness = 2.5, Transparency = 0.05
         }, ring)
         tweenWith(ring, SMOOTH, {Size = UDim2.fromOffset(70, 70)})
         tweenWith(ringStroke, SMOOTH, {Transparency = 1, Thickness = 0.5})
         task.delay(0.5, function() ring:Destroy() end)
 
-        -- 3) the arrow launches out to the right, a new one fades back in
         local arrow = make("TextLabel", {
             AnchorPoint = Vector2.new(0.5, 0.5),
             Position = UDim2.new(1, -23, 1, -21),
@@ -967,7 +1068,6 @@ local function playSendAnimation(text, targetList)
         end)
         task.delay(0.55, updateComposer)
 
-        -- 4) the message lifts off from the box and flies into the list
         if text and text ~= "" and opened and targetList and targetList.Parent then
             local startPos = input.AbsolutePosition
             local listPos, listSize = targetList.AbsolutePosition, targetList.AbsoluteSize
@@ -986,28 +1086,21 @@ local function playSendAnimation(text, targetList)
             }, gui)
             round(ghost, 10)
             make("UIPadding", {
-                PaddingLeft = UDim.new(0, 12),
-                PaddingRight = UDim.new(0, 12)
+                PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12)
             }, ghost)
             local ghostStroke = make("UIStroke", {
-                Color = GOLD,
-                Thickness = 1,
-                Transparency = 0.4
+                Color = GOLD, Thickness = 1, Transparency = 0.4
             }, ghost)
             local ghostScale = make("UIScale", {Scale = 1}, ghost)
 
-            local targetY = listPos.Y + listSize.Y - 46
             tweenWith(ghost, SMOOTH, {
-                Position = UDim2.fromOffset(listPos.X + 10, targetY)
+                Position = UDim2.fromOffset(listPos.X + 10, listPos.Y + listSize.Y - 46)
             })
             tweenWith(ghostScale, SMOOTH, {Scale = 0.92})
 
             task.delay(0.18, function()
                 if not ghost.Parent then return end
-                tweenWith(ghost, FADE_OUT, {
-                    BackgroundTransparency = 1,
-                    TextTransparency = 1
-                })
+                tweenWith(ghost, FADE_OUT, {BackgroundTransparency = 1, TextTransparency = 1})
                 tweenWith(ghostStroke, FADE_OUT, {Transparency = 1})
             end)
             task.delay(0.55, function()
@@ -1052,15 +1145,13 @@ local function sendSticker(stickerId)
         end
         addMessage(privateMessages, displayName, "", true, imageId)
         if chatEvent then
-            chatEvent:FireServer("pm", privatePartner.userId, "sticker",
-                displayName, stickerId)
+            chatEvent:FireServer("pm", privatePartner.userId, "sticker", displayName, stickerId)
         end
         return
     end
 
-    -- Public: show it to yourself right away, then send to the room
     local id = newId()
-    addMessage(publicMessages, displayName, "", true, imageId, {
+    addMessage(publicMessages, badge(role) .. displayName, "", true, imageId, {
         id = id, authorId = player.UserId, synced = true, stickerId = stickerId
     })
     playSendAnimation(nil)
@@ -1115,9 +1206,7 @@ for i, rawId in ipairs(STICKERS) do
             ZIndex = 12
         }, stickerGrid)
         round(sticker, 7)
-        sticker.Activated:Connect(function()
-            sendSticker(stickerId)
-        end)
+        sticker.Activated:Connect(function() sendSticker(stickerId) end)
     else
         warn("NOVA: كود ملصق غير صالح في STICKERS رقم " .. i)
     end
@@ -1126,7 +1215,7 @@ end
 -- Settings panel
 local settingsPanel = make("Frame", {
     Position = UDim2.new(0, 12, 0, 54),
-    Size = UDim2.fromOffset(250, 273),
+    Size = UDim2.fromOffset(250, 311),
     BackgroundColor3 = PANEL,
     BorderSizePixel = 0,
     Visible = false,
@@ -1134,6 +1223,7 @@ local settingsPanel = make("Frame", {
 }, gui)
 round(settingsPanel, 12)
 themedOutline(settingsPanel, 2)
+local settingsScale = make("UIScale", {Scale = 1}, settingsPanel)
 
 make("TextLabel", {
     Position = UDim2.fromOffset(10, 5),
@@ -1179,11 +1269,31 @@ local function settingButton(text, y)
     return button
 end
 
+local function smallButton(text, x, w, y)
+    local button = make("TextButton", {
+        Position = UDim2.fromOffset(x, y),
+        Size = UDim2.fromOffset(w, 32),
+        BackgroundColor3 = GOLD,
+        BorderSizePixel = 0,
+        Text = text,
+        TextColor3 = BLACK,
+        Font = Enum.Font.GothamBold,
+        TextSize = 14,
+        ZIndex = 41
+    }, settingsPanel)
+    round(button, 7)
+    goldFill(button)
+    return button
+end
+
 local saveName = settingButton("حفظ اسم العرض", 77)
 local rgbButton = settingButton("RGB: OFF", 115)
 local noticeButton = settingButton("الإشعارات: ON", 153)
 local serverButton = settingButton("تغيير السيرفر", 191)
-local shutdownButton = settingButton("إطفاء السكربت", 229)
+local sizeMinus = smallButton("−", 10, 60, 229)
+local sizeLabel = smallButton("100%", 78, 94, 229)
+local sizePlus = smallButton("+", 180, 60, 229)
+local shutdownButton = settingButton("إطفاء السكربت", 267)
 shutdownButton.BackgroundColor3 = Color3.fromRGB(180, 50, 50)
 shutdownButton.TextColor3 = TEXT
 local shutdownGradient = shutdownButton:FindFirstChildOfClass("UIGradient")
@@ -1206,11 +1316,95 @@ round(toggle, 18)
 goldFill(toggle)
 themedOutline(toggle, 2)
 
+-- =====================================================
+-- الحجم: صغير تلقائيًا للجوال + تكبير/تصغير يدوي
+-- =====================================================
+local userScale = nil -- nil = تلقائي
+local currentScale = 1
+local positioned = false
+
+local function viewportSize()
+    local camera = workspace.CurrentCamera
+    return camera and camera.ViewportSize or Vector2.new(1280, 720)
+end
+
+local function applyScale(animated)
+    local vp = viewportSize()
+    local fit = math.min((vp.X - 20) / BASE_W, (vp.Y - 20) / BASE_H)
+    local maxScale = math.max(0.45, math.min(1.8, fit))
+    local default = UserInputService.TouchEnabled and 0.72 or 1
+    local s = userScale and userScale or math.min(default, fit)
+    s = math.clamp(s, 0.45, maxScale)
+    if userScale then userScale = s end
+    currentScale = s
+
+    if not positioned then
+        positioned = true
+        main.Position = UDim2.new(0, 18, 0.5, -math.floor(BASE_H * s / 2))
+        originalPosition = main.Position
+    end
+
+    if animated then
+        tween(mainScale, 0.2, {Scale = s})
+    else
+        mainScale.Scale = s
+    end
+    settingsScale.Scale = math.clamp(s, 0.7, 1.1)
+    sizeLabel.Text = math.floor(s * 100 + 0.5) .. "%"
+
+    local t = UserInputService.TouchEnabled and 48 or 58
+    toggle.Size = UDim2.fromOffset(t, t)
+end
+
+sizeMinus.Activated:Connect(function()
+    userScale = (userScale or currentScale) - 0.1
+    applyScale(true)
+end)
+sizePlus.Activated:Connect(function()
+    userScale = (userScale or currentScale) + 0.1
+    applyScale(true)
+end)
+sizeLabel.Activated:Connect(function()
+    userScale = nil
+    applyScale(true)
+    notify("رجع الحجم التلقائي")
+end)
+
+do
+local resizing = false
+local resizeStart
+local resizeStartScale = 1
+
+grip.InputBegan:Connect(function(obj)
+    if obj.UserInputType == Enum.UserInputType.MouseButton1
+        or obj.UserInputType == Enum.UserInputType.Touch then
+        resizing = true
+        resizeStart = obj.Position
+        resizeStartScale = currentScale
+        obj.Changed:Connect(function()
+            if obj.UserInputState == Enum.UserInputState.End then
+                resizing = false
+            end
+        end)
+    end
+end)
+
+connections[#connections + 1] = UserInputService.InputChanged:Connect(function(obj)
+    if resizing and resizeStart and (
+        obj.UserInputType == Enum.UserInputType.MouseMovement
+        or obj.UserInputType == Enum.UserInputType.Touch
+    ) then
+        local d = obj.Position - resizeStart
+        userScale = resizeStartScale + (d.X + d.Y) / (BASE_W + BASE_H) * 2
+        applyScale(false)
+    end
+end)
+end
+
 -- Theme
 local function applyTheme()
     accent = rgbEnabled and Color3.fromHSV(hue, 0.8, 1) or GOLD
 
-    -- RGB off: back to the black & gold sheen
     if not rgbEnabled then
         for _, item in ipairs(themeGradients) do
             if item.gradient.Parent then
@@ -1221,8 +1415,7 @@ local function applyTheme()
     end
 
     rgbButton.Text = rgbEnabled and "RGB: ON" or "RGB: OFF"
-    noticeButton.Text = notificationsEnabled
-        and "الإشعارات: ON" or "الإشعارات: OFF"
+    noticeButton.Text = notificationsEnabled and "الإشعارات: ON" or "الإشعارات: OFF"
 
     stickerButton.TextColor3 = accent
     settingsButton.TextColor3 = accent
@@ -1251,8 +1444,7 @@ end)
 rgbButton.Activated:Connect(function()
     rgbEnabled = not rgbEnabled
     applyTheme()
-    notify(rgbEnabled and "تم تشغيل RGB للواجهة 🌈"
-        or "رجع الوضع الأسود والذهبي 🖤")
+    notify(rgbEnabled and "تم تشغيل RGB للواجهة 🌈" or "رجع الوضع الأسود والذهبي 🖤")
 end)
 
 noticeButton.Activated:Connect(function()
@@ -1265,7 +1457,6 @@ noticeButton.Activated:Connect(function()
     end
 end)
 
--- Server hop (same place, Roblox picks the server)
 local switching = false
 
 serverButton.Activated:Connect(function()
@@ -1273,12 +1464,12 @@ serverButton.Activated:Connect(function()
     switching = true
     notify("جاري تغيير السيرفر...")
 
-    local ok, err = pcall(function()
+    local okT, errT = pcall(function()
         TeleportService:Teleport(game.PlaceId, player)
     end)
 
-    if not ok then
-        warn(err)
+    if not okT then
+        warn(errT)
         notify("فشل تغيير السيرفر")
         switching = false
     end
@@ -1289,7 +1480,6 @@ connections[#connections + 1] = TeleportService.TeleportInitFailed:Connect(funct
     notify("فشل النقل: " .. tostring(result.Name))
 end)
 
--- Shutdown: stops the whole script (tap twice to confirm)
 local shutdownArmed = false
 
 local function shutdownScript()
@@ -1297,9 +1487,10 @@ local function shutdownScript()
         pcall(function() connection:Disconnect() end)
     end
     table.clear(connections)
+    pcall(function() ContextActionService:UnbindAction("NOVA_Slash") end)
     noticeId += 1
     if chatEvent then chatEvent:FireServer("bye") end
-    gui:Destroy() -- loops stop because gui.Parent becomes nil
+    gui:Destroy()
 end
 
 shutdownButton.Activated:Connect(function()
@@ -1360,15 +1551,10 @@ local function selectTab(tab)
     if refreshPinBar then refreshPinBar() end
 end
 
-publicTab.Activated:Connect(function()
-    selectTab("عام")
-end)
+publicTab.Activated:Connect(function() selectTab("عام") end)
+privateTab.Activated:Connect(function() selectTab("خاص") end)
 
-privateTab.Activated:Connect(function()
-    selectTab("خاص")
-end)
-
--- Private chat: players list (opened by the "+" button)
+-- Private chat: players list
 playersPanel = make("Frame", {
     Name = "PlayersPanel",
     Position = UDim2.new(0, 10, 0, 96),
@@ -1495,12 +1681,14 @@ plusButton.Activated:Connect(function()
     end
 end)
 
--- Private chat: invitation popup (shows one at a time)
+local invitePopup
+do
+-- Private chat: invitation popup
 local inviteQueue = {}
 local currentInvite
 local showNextInvite
 
-local invitePopup = make("Frame", {
+invitePopup = make("Frame", {
     AnchorPoint = Vector2.new(0.5, 0),
     Position = UDim2.new(0.5, 0, 0, -120),
     Size = UDim2.fromOffset(290, 92),
@@ -1585,6 +1773,7 @@ end
 
 acceptButton.Activated:Connect(function() finishInvite(true) end)
 declineButton.Activated:Connect(function() finishInvite(false) end)
+end
 
 -- =====================================================
 -- Message actions: delete / edit / pin / copy
@@ -1626,7 +1815,6 @@ local function applyEdit(e, text)
     end
 end
 
--- Pinned message bar (public tab)
 local pinBar = make("TextButton", {
     Name = "PinBar",
     Position = UDim2.fromOffset(10, 96),
@@ -1660,10 +1848,8 @@ refreshPinBar = function()
     if pinnedData then
         pinLabel.Text = "📌 " .. pinnedData.name .. ": " .. pinnedData.text
     end
-    publicMessages.Position = show and UDim2.fromOffset(10, 130)
-        or UDim2.fromOffset(10, 96)
-    publicMessages.Size = show and UDim2.new(1, -20, 1, -212)
-        or UDim2.new(1, -20, 1, -178)
+    publicMessages.Position = show and UDim2.fromOffset(10, 130) or UDim2.fromOffset(10, 96)
+    publicMessages.Size = show and UDim2.new(1, -20, 1, -212) or UDim2.new(1, -20, 1, -178)
 end
 
 local function setPin(data)
@@ -1682,7 +1868,6 @@ pinBar.Activated:Connect(function()
     end
 end)
 
--- Context menu (right-click on PC, three dots on mobile)
 local menuCatcher = make("TextButton", {
     Name = "MenuCatcher",
     Size = UDim2.fromScale(1, 1),
@@ -1748,11 +1933,11 @@ openMenu = function(entry, pos)
     menuTarget = entry
     local isMine = entry.authorId == player.UserId
 
-    pinB.Visible = entry.synced and entry.id ~= nil
+    pinB.Visible = entry.synced and entry.id ~= nil and role ~= "USER"
     pinB.Text = (pinnedData and pinnedData.id == entry.id)
         and "📌 إلغاء التثبيت" or "📌 تثبيت"
     editB.Visible = entry.synced and isMine and entry.text ~= nil
-    delB.Visible = entry.synced and (isMine or role == "OWNER")
+    delB.Visible = entry.synced and (isMine or role ~= "USER")
 
     local count = 1
     for _, b in ipairs({pinB, editB, delB}) do
@@ -1760,8 +1945,7 @@ openMenu = function(entry, pos)
     end
     local height = 12 + count * 32 + (count - 1) * 4
 
-    local camera = workspace.CurrentCamera
-    local vp = camera and camera.ViewportSize or Vector2.new(800, 600)
+    local vp = viewportSize()
     local x = math.clamp(pos.X, 6, math.max(6, vp.X - 176))
     local y = math.clamp(pos.Y, 6, math.max(6, vp.Y - height - 6))
 
@@ -1779,8 +1963,8 @@ copyB.Activated:Connect(function()
     local text = e.text or (e.stickerId and tostring(e.stickerId)) or ""
     local clipFn = setclipboard or toclipboard or (Clipboard and Clipboard.set)
     if clipFn then
-        local ok = pcall(clipFn, text)
-        notify(ok and "تم النسخ ✅" or "فشل النسخ")
+        local okC = pcall(clipFn, text)
+        notify(okC and "تم النسخ ✅" or "فشل النسخ")
     else
         notify("الـ Executor ما يدعم النسخ")
     end
@@ -1821,24 +2005,20 @@ delB.Activated:Connect(function()
     closeMenu()
     if not e or not e.id then return end
     removeMessage(e.id)
-    if relayPost then relayPost({k = "del", id = e.id, r = role}) end
+    if relayPost then relayPost({k = "del", id = e.id}) end
 end)
 
 -- =====================================================
--- Relay (ntfy.sh): public chat between you and your friend in ANY game.
--- Uses WebSocket (instant, no rate limit) when the executor supports it,
--- otherwise polls every 5 seconds.
+-- Relay (ntfy.sh)
 -- =====================================================
 local function makeRelay()
-    local req = (syn and syn.request) or (http and http.request)
-        or http_request or request or (fluxus and fluxus.request)
-    if not req then return nil end
+    if not httpReq then return nil end
+    local req = httpReq
 
     local WS = (WebSocket and WebSocket.connect)
         or (syn and syn.websocket and syn.websocket.connect)
 
     local relay = {}
-    local URL = "https://ntfy.sh/" .. ROOM
     local lastId
     local seen, seenCount = {}, 0
     local readyFired = false
@@ -1851,13 +2031,13 @@ local function makeRelay()
 
     function relay.post(data)
         data.u = player.UserId
+        data.un = player.Name
         local body = HttpService:JSONEncode(data)
         task.spawn(function()
-            pcall(req, {Url = URL, Method = "POST", Body = body})
+            pcall(req, {Url = RELAY_URL, Method = "POST", Body = body})
         end)
     end
 
-    -- Compatibility with the old RemoteEvent-style calls
     function relay:FireServer(kind)
         if kind == "list" then
             showPlayers({})
@@ -1884,8 +2064,8 @@ local function makeRelay()
         if not okData or type(d) ~= "table" or d.u == player.UserId then return end
 
         if relay.onData then
-            local okCall, err = pcall(relay.onData, d)
-            if not okCall then warn("NOVA: " .. tostring(err)) end
+            local okCall, errCall = pcall(relay.onData, d)
+            if not okCall then warn("NOVA: " .. tostring(errCall)) end
         end
     end
 
@@ -1893,11 +2073,11 @@ local function makeRelay()
         local since = lastId or tostring(os.time())
         fireReady()
         while gui.Parent do
-            local ok, res = pcall(req, {
-                Url = URL .. "/json?poll=1&since=" .. since,
+            local okR, res = pcall(req, {
+                Url = RELAY_URL .. "/json?poll=1&since=" .. since,
                 Method = "GET"
             })
-            if ok and res and res.Body then
+            if okR and res and res.Body then
                 for line in tostring(res.Body):gmatch("[^\n]+") do
                     handleRaw(line)
                 end
@@ -1918,9 +2098,9 @@ local function makeRelay()
 
                 local url = "wss://ntfy.sh/" .. ROOM .. "/ws"
                     .. (lastId and ("?since=" .. lastId) or "")
-                local ok, sock = pcall(WS, url)
+                local okS, sock = pcall(WS, url)
 
-                if ok and sock then
+                if okS and sock then
                     failures = 0
                     local closed = false
                     pcall(function()
@@ -1943,26 +2123,31 @@ local function makeRelay()
     return relay
 end
 
--- Connect and handle everything coming from your friend
 task.spawn(function()
+    -- ننتظر حتى تخلص المقدمة
+    while gui.Parent and not introFinished do task.wait(0.2) end
+    if not gui.Parent then return end
+
     local relay = makeRelay()
     if not relay then
+        setStatus("offline")
         notify("الـ Executor ما يدعم request، الرسائل محلية فقط")
         return
     end
-    if not gui.Parent then return end
 
     chatEvent = relay
     relayPost = relay.post
 
     relay.onReady = function()
+        setStatus("online")
         notify("متصل بالغرفة ✅")
         relay.post({k = "join", n = displayName})
     end
 
     relay.onData = function(d)
         local kind = d.k
-        local name = clip(d.n or "?", 24)
+        local senderRole = roleOf(d.un, d.u)
+        local name = badge(senderRole) .. clip(d.n or "?", 24)
         local id = d.id ~= nil and tostring(d.id) or nil
 
         if kind == "text" then
@@ -1994,7 +2179,7 @@ task.spawn(function()
 
         elseif kind == "del" then
             local e = id and msgs[id]
-            if e and (e.authorId == d.u or d.r == "OWNER") then
+            if e and (e.authorId == d.u or senderRole ~= "USER") then
                 removeMessage(id)
             end
 
@@ -2005,12 +2190,39 @@ task.spawn(function()
             end
 
         elseif kind == "pin" then
+            if senderRole == "USER" then return end
             if d.on and id then
                 setPin({id = id, name = name, text = clip(d.m, 200)})
                 notify("تم تثبيت رسالة 📌")
             else
                 setPin(nil)
                 notify("تم إلغاء التثبيت")
+            end
+
+        elseif kind == "ban" or kind == "unban" or kind == "kick" then
+            local tname = clip(d.tn or "?", 24)
+            local isMe = tostring(d.t) == tostring(player.UserId)
+
+            if kind == "unban" then
+                if applyModEvent(d, bans) then
+                    addSystem(tname .. " تم فك الحظر عنه ✅")
+                end
+            elseif kind == "ban" then
+                if applyModEvent(d, bans) then
+                    addSystem(tname .. " تم حظره 🔨")
+                    if isMe then
+                        notifyCore("NOVA", "تم حظرك من استخدام السكربت 🔨")
+                        task.delay(1, shutdownScript)
+                    end
+                end
+            else
+                if canModerate(senderRole, d.tn, d.t) then
+                    addSystem(tname .. " تم طرده 👢")
+                    if isMe then
+                        notifyCore("NOVA", "تم طردك من السكربت 👢")
+                        task.delay(1, shutdownScript)
+                    end
+                end
             end
 
         elseif kind == "join" then
@@ -2029,6 +2241,48 @@ task.spawn(function()
     relay.start()
 end)
 
+-- =====================================================
+-- أوامر الإدمن: البحث عن اللاعب
+-- =====================================================
+local COMMANDS = {
+    {name = "/help", desc = "عرض كل الأوامر", args = false, admin = false},
+    {name = "/rgbname", desc = "ألوان قوس قزح لاسمك", args = false, admin = false},
+    {name = "/name", desc = "تغيير اسم العرض: /name اسم", args = true, admin = false},
+    {name = "/clear", desc = "مسح الرسائل الظاهرة", args = false, admin = false},
+    {name = "/admin", desc = "عرض أوامر الإدمن", args = false, admin = true},
+    {name = "/ban", desc = "حظر لاعب: /ban اسم [سبب]", args = true, admin = true},
+    {name = "/unban", desc = "فك الحظر: /unban اسم", args = true, admin = true},
+    {name = "/kick", desc = "طرد من السكربت: /kick اسم", args = true, admin = true},
+    {name = "/banlist", desc = "قائمة المحظورين", args = false, admin = true},
+}
+
+local function findTarget(query, includeBans)
+    local q = string.lower(query)
+    for _, p in ipairs(Players:GetPlayers()) do
+        if string.lower(p.Name) == q or string.lower(p.DisplayName) == q then
+            return p.UserId, p.Name
+        end
+    end
+    for _, p in ipairs(Players:GetPlayers()) do
+        if string.find(string.lower(p.Name), q, 1, true)
+            or string.find(string.lower(p.DisplayName), q, 1, true) then
+            return p.UserId, p.Name
+        end
+    end
+    if includeBans then
+        for id, nm in pairs(bans) do
+            if string.lower(nm) == q or id == q then
+                return tonumber(id), nm
+            end
+        end
+    end
+    local okN, uid = pcall(Players.GetUserIdFromNameAsync, Players, query)
+    if okN and uid then return uid, query end
+    local n = tonumber(query)
+    if n then return n, "ID" .. n end
+    return nil
+end
+
 -- Commands
 local function sendMessage()
     local message = input.Text
@@ -2042,7 +2296,6 @@ local function sendMessage()
         return
     end
 
-    -- Editing one of your own messages
     if editingId then
         local e = msgs[editingId]
         editingId = nil
@@ -2064,8 +2317,22 @@ local function sendMessage()
     command = command and string.lower(command) or ""
 
     if command == "/help" then
-        notify("/rgbname | /name اسم | /clear")
+        for _, c in ipairs(COMMANDS) do
+            if not c.admin or role ~= "USER" then
+                addSystem(c.name .. "  —  " .. c.desc)
+            end
+        end
         input.Text = ""
+        return
+    elseif command == "/admin" then
+        input.Text = ""
+        if role == "USER" then notify("هذا الأمر للإدمن وصاحب الماب فقط") return end
+        addSystem("🛡 أوامر الإدمن:")
+        for _, c in ipairs(COMMANDS) do
+            if c.admin and c.name ~= "/admin" then
+                addSystem(c.name .. "  —  " .. c.desc)
+            end
+        end
         return
     elseif command == "/rgbname" then
         rgbNameEnabled = not rgbNameEnabled
@@ -2089,6 +2356,53 @@ local function sendMessage()
         notify("تم مسح الرسائل الظاهرة")
         input.Text = ""
         return
+    elseif command == "/banlist" then
+        input.Text = ""
+        if role == "USER" then notify("هذا الأمر للإدمن وصاحب الماب فقط") return end
+        local names = {}
+        for _, nm in pairs(bans) do names[#names + 1] = nm end
+        addSystem(#names == 0 and "ما في محظورين" or ("المحظورين: " .. table.concat(names, ", ")))
+        return
+    elseif command == "/ban" or command == "/unban" or command == "/kick" then
+        input.Text = ""
+        if role == "USER" then notify("هذا الأمر للإدمن وصاحب الماب فقط") return end
+        if not relayPost then notify("لازم الـ Executor يدعم request") return end
+
+        local who, reason = (rest or ""):match("^(%S+)%s*(.*)$")
+        if not who then notify("اكتب اسم اللاعب بعد الأمر") return end
+
+        task.spawn(function()
+            local tid, tname = findTarget(who, command == "/unban")
+            if not tid then notify("ما لقيت اللاعب: " .. who) return end
+            if tid == player.UserId then notify("ما تقدر تطبق الأمر على نفسك") return end
+
+            if command == "/unban" then
+                bans[tostring(tid)] = nil
+                relayPost({k = "unban", t = tid, tn = tname})
+                addSystem(tname .. " تم فك الحظر عنه ✅")
+                return
+            end
+
+            if not canModerate(role, tname, tid) then
+                notify("ما تقدر تطبق الأمر على هذا الشخص")
+                return
+            end
+
+            if command == "/ban" then
+                bans[tostring(tid)] = tname
+                relayPost({k = "ban", t = tid, tn = tname, rs = clip(reason, 60)})
+                addSystem(tname .. " تم حظره 🔨")
+            else
+                relayPost({k = "kick", t = tid, tn = tname})
+                addSystem(tname .. " تم طرده 👢")
+            end
+        end)
+        return
+    end
+
+    if command:sub(1, 1) == "/" then
+        notify("أمر غير معروف | اكتب / لعرض الأوامر")
+        return
     end
 
     if currentTab == "خاص" then
@@ -2099,13 +2413,11 @@ local function sendMessage()
         playSendAnimation(message, privateMessages)
         addMessage(privateMessages, displayName, message, true)
         if chatEvent then
-            chatEvent:FireServer("pm", privatePartner.userId, "text",
-                displayName, message)
+            chatEvent:FireServer("pm", privatePartner.userId, "text", displayName, message)
         end
     else
-        -- Public: show it to yourself right away, then send to the server
         local id = newId()
-        addMessage(publicMessages, displayName, message, true, nil, {
+        addMessage(publicMessages, badge(role) .. displayName, message, true, nil, {
             id = id, authorId = player.UserId, synced = true
         })
         playSendAnimation(message, publicMessages)
@@ -2119,20 +2431,166 @@ local function sendMessage()
     stickerPanel.Visible = false
 end
 
+do
+-- =====================================================
+-- قائمة الأوامر: اكتب / لعرض الكل، أو /admin لأوامر الإدمن
+-- =====================================================
+local cmdPanel = make("Frame", {
+    Name = "CommandPalette",
+    AnchorPoint = Vector2.new(0, 1),
+    Position = UDim2.new(0, 10, 1, -84),
+    Size = UDim2.new(1, -20, 0, 0),
+    BackgroundColor3 = PANEL,
+    BorderSizePixel = 0,
+    ClipsDescendants = true,
+    Visible = false,
+    ZIndex = 25
+}, main)
+round(cmdPanel, 12)
+themedOutline(cmdPanel, 1)
+
+local cmdTitle = make("TextLabel", {
+    Position = UDim2.fromOffset(12, 4),
+    Size = UDim2.new(1, -24, 0, 20),
+    BackgroundTransparency = 1,
+    Text = "الأوامر",
+    TextColor3 = MUTED,
+    TextSize = 11,
+    Font = Enum.Font.GothamBold,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    ZIndex = 26
+}, cmdPanel)
+
+local cmdList = make("ScrollingFrame", {
+    Position = UDim2.fromOffset(6, 26),
+    Size = UDim2.new(1, -12, 1, -32),
+    BackgroundTransparency = 1,
+    BorderSizePixel = 0,
+    ScrollBarThickness = 3,
+    ScrollBarImageColor3 = GOLD,
+    CanvasSize = UDim2.new(),
+    AutomaticCanvasSize = Enum.AutomaticSize.Y,
+    ZIndex = 26
+}, cmdPanel)
+make("UIListLayout", {
+    Padding = UDim.new(0, 4),
+    SortOrder = Enum.SortOrder.LayoutOrder
+}, cmdList)
+
+local cmdRows = {}
+for i, c in ipairs(COMMANDS) do
+    local row = make("TextButton", {
+        Size = UDim2.new(1, -2, 0, 34),
+        BackgroundColor3 = Color3.fromRGB(35, 31, 42),
+        BorderSizePixel = 0,
+        Text = "",
+        AutoButtonColor = false,
+        LayoutOrder = i,
+        ZIndex = 27
+    }, cmdList)
+    round(row, 8)
+
+    make("TextLabel", {
+        BackgroundTransparency = 1,
+        Position = UDim2.fromOffset(10, 0),
+        Size = UDim2.new(0.34, 0, 1, 0),
+        Text = c.name,
+        TextColor3 = c.admin and GOLD_LIGHT or GOLD,
+        Font = Enum.Font.GothamBold,
+        TextSize = 13,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        ZIndex = 28
+    }, row)
+
+    make("TextLabel", {
+        BackgroundTransparency = 1,
+        Position = UDim2.new(0.36, 0, 0, 0),
+        Size = UDim2.new(0.64, -8, 1, 0),
+        Text = (c.admin and "🛡 " or "") .. c.desc,
+        TextColor3 = MUTED,
+        TextSize = 11,
+        Font = Enum.Font.Gotham,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        TextTruncate = Enum.TextTruncate.AtEnd,
+        ZIndex = 28
+    }, row)
+
+    row.Activated:Connect(function()
+        if c.args then
+            input.Text = c.name .. " "
+            input.CursorPosition = #input.Text + 1
+            input:CaptureFocus()
+        else
+            input.Text = c.name
+            sendMessage()
+        end
+    end)
+    cmdRows[i] = row
+end
+
+local paletteOpen = false
+
+local function hidePalette()
+    if not paletteOpen then return end
+    paletteOpen = false
+    tween(cmdPanel, 0.14, {Size = UDim2.new(1, -20, 0, 0)}).Completed:Connect(function()
+        if not paletteOpen then cmdPanel.Visible = false end
+    end)
+end
+
+local function refreshPalette()
+    local text = input.Text
+    local count = 0
+    local adminView = false
+
+    if text:sub(1, 1) == "/" and not text:find("%s") then
+        local q = string.lower(text)
+        adminView = (q == "/admin")
+        for i, c in ipairs(COMMANDS) do
+            local allowed = (not c.admin) or role ~= "USER"
+            local match
+            if adminView then
+                match = c.admin and c.name ~= "/admin"
+            else
+                match = c.name:sub(1, #q) == q
+            end
+            local visible = allowed and match
+            cmdRows[i].Visible = visible
+            if visible then count += 1 end
+        end
+    end
+
+    if count > 0 then
+        cmdTitle.Text = adminView and "🛡 أوامر الإدمن" or ("الأوامر  ·  " .. count)
+        cmdPanel.Visible = true
+        paletteOpen = true
+        tween(cmdPanel, 0.18, {Size = UDim2.new(1, -20, 0, math.min(30 + count * 38, 200))})
+    else
+        hidePalette()
+    end
+end
+
+input:GetPropertyChangedSignal("Text"):Connect(refreshPalette)
+input.FocusLost:Connect(function()
+    task.delay(0.3, function()
+        if not input:IsFocused() then hidePalette() end
+    end)
+end)
+end
+
 sendButton.Activated:Connect(sendMessage)
 input.FocusLost:Connect(function(enterPressed)
     if enterPressed then sendMessage() end
 end)
 
 -- Open/close
-local originalPosition = main.Position
-
 local function openChat()
     if busy or opened then return end
     busy = true
     opened = true
     main.Visible = true
-    main.Position = UDim2.new(0, -main.AbsoluteSize.X - 20, 0.5, 0)
+    main.Position = UDim2.new(0, -main.AbsoluteSize.X - 20,
+        originalPosition.Y.Scale, originalPosition.Y.Offset)
     toggle.Visible = false
 
     tween(main, 0.35, {Position = originalPosition}).Completed:Connect(function()
@@ -2144,12 +2602,14 @@ local function closeChat()
     if busy or not opened then return end
     busy = true
     opened = false
+    originalPosition = main.Position
     settingsPanel.Visible = false
     stickerPanel.Visible = false
     if playersPanel then playersPanel.Visible = false end
 
     tween(main, 0.3, {
-        Position = UDim2.new(0, -main.AbsoluteSize.X - 20, 0.5, 0)
+        Position = UDim2.new(0, -main.AbsoluteSize.X - 20,
+            originalPosition.Y.Scale, originalPosition.Y.Offset)
     }).Completed:Connect(function()
         main.Visible = false
         toggle.Visible = true
@@ -2160,6 +2620,30 @@ end
 closeButton.Activated:Connect(closeChat)
 toggle.Activated:Connect(openChat)
 
+-- زر / يفتح الكتابة مباشرة
+ContextActionService:BindActionAtPriority("NOVA_Slash", function(_, state)
+    if state ~= Enum.UserInputState.Begin then
+        return Enum.ContextActionResult.Pass
+    end
+    if not introFinished or not gui.Parent then
+        return Enum.ContextActionResult.Pass
+    end
+    if not opened then openChat() end
+    input:CaptureFocus()
+    task.defer(function()
+        task.wait()
+        if input.Text == "" then input.Text = "/" end
+        input.CursorPosition = #input.Text + 1
+        task.wait()
+        if input.Text == "//" then
+            input.Text = "/"
+            input.CursorPosition = 2
+        end
+    end)
+    return Enum.ContextActionResult.Sink
+end, false, Enum.ContextActionPriority.High.Value, Enum.KeyCode.Slash)
+
+do
 -- Drag floating icon
 local dragging = false
 local dragStart
@@ -2176,7 +2660,6 @@ end)
 
 connections[#connections + 1] = UserInputService.InputChanged:Connect(function(obj)
     if not dragging then return end
-
     if obj.UserInputType == Enum.UserInputType.MouseMovement
         or obj.UserInputType == Enum.UserInputType.Touch then
         local delta = obj.Position - dragStart
@@ -2193,41 +2676,28 @@ connections[#connections + 1] = UserInputService.InputEnded:Connect(function(obj
         dragging = false
     end
 end)
-
--- Responsive layout
-local function resize()
-    local camera = workspace.CurrentCamera
-    if not camera then return end
-
-    local viewport = camera.ViewportSize
-    if viewport.X < 600 then
-        local width = math.max(260, math.min(viewport.X - 24, 390))
-        local height = math.max(340, math.min(450, viewport.Y - 50))
-        main.Size = UDim2.fromOffset(width, height)
-        toggle.Size = UDim2.fromOffset(60, 60)
-    else
-        main.Size = UDim2.fromOffset(365, 450)
-        toggle.Size = UDim2.fromOffset(58, 58)
-    end
 end
 
-resize()
-
+-- Responsive
 local function connectCamera()
     local camera = workspace.CurrentCamera
     if camera then
         connections[#connections + 1] =
-            camera:GetPropertyChangedSignal("ViewportSize"):Connect(resize)
+            camera:GetPropertyChangedSignal("ViewportSize"):Connect(function()
+                applyScale(false)
+            end)
     end
 end
 
+applyScale(false)
 connectCamera()
 connections[#connections + 1] = workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
     task.defer(connectCamera)
-    task.defer(resize)
+    task.defer(function() applyScale(false) end)
 end)
 
--- Theme animation: flowing rainbow (interface RGB) + rainbow names (/rgbname)
+do
+-- Theme animation
 local animTimer = 0
 local namePhase = 0
 
@@ -2265,17 +2735,470 @@ connections[#connections + 1] = RunService.Heartbeat:Connect(function(dt)
         end
     end
 end)
+end
+
+-- =====================================================
+-- ظهور الواجهة بعد المقدمة (Curtain + Shine + Spring)
+-- =====================================================
+local function revealUI()
+    if not gui.Parent then return end
+    local target = currentScale
+
+    main.Visible = true
+    mainScale.Scale = target * 0.86
+    main.Position = originalPosition + UDim2.fromOffset(0, 36)
+
+    local curtain = make("Frame", {
+        Name = "Curtain",
+        Size = UDim2.fromScale(1, 1),
+        BackgroundColor3 = BLACK,
+        BorderSizePixel = 0,
+        ClipsDescendants = true,
+        ZIndex = 100
+    }, main)
+    round(curtain, 15)
+
+    local shine = make("Frame", {
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.new(-0.3, 0, 0.5, 0),
+        Size = UDim2.new(0.35, 0, 1.6, 0),
+        Rotation = 18,
+        BackgroundColor3 = GOLD_LIGHT,
+        BackgroundTransparency = 0.82,
+        BorderSizePixel = 0,
+        ZIndex = 101
+    }, curtain)
+
+    local springInfo = TweenInfo.new(0.7, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+    tweenWith(main, springInfo, {Position = originalPosition})
+    tweenWith(mainScale, springInfo, {Scale = target})
+    tweenWith(curtain, TweenInfo.new(0.85, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+        {BackgroundTransparency = 1})
+    tweenWith(shine, TweenInfo.new(0.9, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut),
+        {Position = UDim2.new(1.3, 0, 0.5, 0)})
+    tweenWith(mainStroke, TweenInfo.new(0.4, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 0, true),
+        {Thickness = 5})
+
+    task.delay(1, function()
+        if curtain.Parent then curtain:Destroy() end
+    end)
+end
+
+-- =====================================================
+-- المقدمة: انميشن + أغنية (تبدأ من الثانية SONG_START وتنتهي مع الانميشن)
+-- =====================================================
+local function playIntro(onDone)
+    local t0 = os.clock()
+    local running, skipped = true, false
+    local finishing = false
+    local beatInterval = 60 / math.max(40, SONG_BPM)
+    local beatT0 = os.clock()
+
+    local introProps = {
+        Name = "Intro",
+        Size = UDim2.fromScale(1, 1),
+        BackgroundColor3 = Color3.fromRGB(5, 5, 8),
+        BorderSizePixel = 0,
+        ZIndex = 200,
+        Active = true
+    }
+    local useGroup = true
+    local intro
+    local okCG = pcall(function() intro = make("CanvasGroup", introProps, gui) end)
+    if not okCG or not intro then
+        useGroup = false
+        intro = make("Frame", introProps, gui)
+    end
+    intro.ClipsDescendants = true
+    make("UIGradient", {
+        Color = ColorSequence.new(Color3.fromRGB(16, 13, 24), Color3.fromRGB(3, 3, 5)),
+        Rotation = 90
+    }, intro)
+
+    -- الصوت
+    local sound
+    if SONG_ID and SONG_ID ~= 0 then
+        sound = make("Sound", {
+            Name = "NOVA_Intro",
+            SoundId = "rbxassetid://" .. tostring(SONG_ID),
+            Volume = 0.8
+        }, gui)
+        task.spawn(function()
+            local waited = os.clock()
+            while gui.Parent and not sound.IsLoaded and os.clock() - waited < 5 do
+                task.wait(0.1)
+            end
+            if running and sound.Parent then
+                pcall(function()
+                    sound.TimePosition = SONG_START
+                    sound:Play()
+                    beatT0 = os.clock() - (SONG_START % beatInterval)
+                end)
+            end
+        end)
+    end
+
+    local vp = viewportSize()
+    local stage = make("Frame", {
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.new(0.5, 0, 0.45, 0),
+        Size = UDim2.fromOffset(420, 260),
+        BackgroundTransparency = 1
+    }, intro)
+    make("UIScale", {
+        Scale = math.clamp(math.min(vp.X / 520, vp.Y / 380), 0.55, 1.2)
+    }, stage)
+
+    -- توهج نابض
+    local glow = make("Frame", {
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.fromScale(0.5, 0.5),
+        Size = UDim2.fromOffset(300, 300),
+        BackgroundColor3 = GOLD,
+        BackgroundTransparency = 0.93,
+        BorderSizePixel = 0,
+        ZIndex = 1
+    }, stage)
+    round(glow, 150)
+    -- النبض يتحكم فيه الإيقاع (onBeat)
+
+    -- معينات دوارة
+    local function diamond(size, color, targetTransparency)
+        local f = make("Frame", {
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.fromScale(0.5, 0.5),
+            Size = UDim2.fromOffset(size, size),
+            BackgroundTransparency = 1,
+            ZIndex = 2
+        }, stage)
+        round(f, 36)
+        local s = make("UIStroke", {Color = color, Thickness = 2, Transparency = 1}, f)
+        tweenWith(s, TweenInfo.new(1, Enum.EasingStyle.Quad), {Transparency = targetTransparency})
+        return f
+    end
+    local ringA = diamond(200, GOLD, 0.55)
+    local ringB = diamond(150, GOLD_LIGHT, 0.75)
+
+    -- الحروف
+    local letterObjs = {}
+    for i, ch in ipairs({"N", "O", "V", "A"}) do
+        local l = make("TextLabel", {
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.new(0.5, (i - 2.5) * 64, 0.5, 50),
+            Size = UDim2.fromOffset(64, 90),
+            BackgroundTransparency = 1,
+            Text = ch,
+            TextColor3 = WHITE,
+            Font = Enum.Font.GothamBlack,
+            TextSize = 84,
+            TextTransparency = 1,
+            ZIndex = 3
+        }, stage)
+        make("UIGradient", {Color = goldSheen, Rotation = 90}, l)
+        local sc = make("UIScale", {Scale = 0.4}, l)
+        letterObjs[i] = {l = l, sc = sc}
+
+        task.delay(0.4 + (i - 1) * 0.14, function()
+            if not l.Parent then return end
+            local info = TweenInfo.new(0.7, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+            tweenWith(l, info, {Position = UDim2.new(0.5, (i - 2.5) * 64, 0.5, 0), TextTransparency = 0})
+            tweenWith(sc, info, {Scale = 1})
+        end)
+    end
+
+    -- "C H A T"
+    local subtitle = make("TextLabel", {
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.new(0.5, 0, 0.5, 72),
+        Size = UDim2.fromOffset(300, 24),
+        BackgroundTransparency = 1,
+        Text = "C  H  A  T",
+        TextColor3 = GOLD_LIGHT,
+        Font = Enum.Font.GothamBold,
+        TextSize = 18,
+        TextTransparency = 1,
+        ZIndex = 3
+    }, stage)
+    task.delay(1.5, function()
+        if not subtitle.Parent then return end
+        tweenWith(subtitle, TweenInfo.new(0.6, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
+            Position = UDim2.new(0.5, 0, 0.5, 62), TextTransparency = 0
+        })
+    end)
+
+    -- خط ذهبي
+    local lineFrame = make("Frame", {
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.new(0.5, 0, 0.5, 88),
+        Size = UDim2.fromOffset(0, 2),
+        BackgroundColor3 = GOLD,
+        BorderSizePixel = 0,
+        ZIndex = 3
+    }, stage)
+    make("UIGradient", {
+        Transparency = NumberSequence.new({
+            NumberSequenceKeypoint.new(0, 1),
+            NumberSequenceKeypoint.new(0.5, 0),
+            NumberSequenceKeypoint.new(1, 1)
+        })
+    }, lineFrame)
+    task.delay(1.7, function()
+        if not lineFrame.Parent then return end
+        tweenWith(lineFrame, TweenInfo.new(0.8, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
+            Size = UDim2.fromOffset(240, 2)
+        })
+    end)
+
+    local credit = make("TextLabel", {
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.new(0.5, 0, 0.5, 108),
+        Size = UDim2.fromOffset(300, 18),
+        BackgroundTransparency = 1,
+        Text = "by Rabee1258",
+        TextColor3 = MUTED,
+        Font = Enum.Font.Gotham,
+        TextSize = 12,
+        TextTransparency = 1,
+        ZIndex = 3
+    }, stage)
+    task.delay(2.3, function()
+        if credit.Parent then tweenWith(credit, TweenInfo.new(0.6), {TextTransparency = 0}) end
+    end)
+
+    -- لمعة تعبر الحروف
+    task.delay(1.3, function()
+        if not stage.Parent then return end
+        local sweep = make("Frame", {
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.new(-0.1, 0, 0.5, 0),
+            Size = UDim2.fromOffset(8, 130),
+            Rotation = 15,
+            BackgroundColor3 = WHITE,
+            BackgroundTransparency = 0.55,
+            BorderSizePixel = 0,
+            ZIndex = 4
+        }, stage)
+        tweenWith(sweep, TweenInfo.new(0.8, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut), {
+            Position = UDim2.new(1.1, 0, 0.5, 0), BackgroundTransparency = 1
+        })
+        task.delay(0.9, function() sweep:Destroy() end)
+    end)
+
+    -- شريط التحميل
+    local track = make("Frame", {
+        AnchorPoint = Vector2.new(0.5, 0),
+        Position = UDim2.new(0.5, 0, 0.84, 0),
+        Size = UDim2.fromOffset(240, 4),
+        BackgroundColor3 = Color3.fromRGB(35, 32, 42),
+        BorderSizePixel = 0,
+        ZIndex = 3
+    }, intro)
+    round(track, 2)
+    local fill = make("Frame", {
+        Size = UDim2.fromScale(0, 1),
+        BackgroundColor3 = WHITE,
+        BorderSizePixel = 0,
+        ZIndex = 4
+    }, track)
+    round(fill, 2)
+    make("UIGradient", {Color = goldSheen, Rotation = 0}, fill)
+
+    local pct = make("TextLabel", {
+        AnchorPoint = Vector2.new(0.5, 0),
+        Position = UDim2.new(0.5, 0, 0.84, 10),
+        Size = UDim2.fromOffset(100, 16),
+        BackgroundTransparency = 1,
+        Text = "0%",
+        TextColor3 = MUTED,
+        Font = Enum.Font.GothamBold,
+        TextSize = 11,
+        ZIndex = 3
+    }, intro)
+
+    -- زر التخطي
+    local skipButton = make("TextButton", {
+        AnchorPoint = Vector2.new(1, 1),
+        Position = UDim2.new(1, -16, 1, -16),
+        Size = UDim2.fromOffset(76, 28),
+        BackgroundColor3 = Color3.fromRGB(30, 28, 36),
+        BackgroundTransparency = 0.3,
+        BorderSizePixel = 0,
+        Text = "تخطي ⏭",
+        TextColor3 = GOLD_LIGHT,
+        Font = Enum.Font.GothamBold,
+        TextSize = 12,
+        ZIndex = 5
+    }, intro)
+    round(skipButton, 14)
+    skipButton.Activated:Connect(function() skipped = true end)
+
+    -- نبض مع الإيقاع
+    local lastBeat = -1
+    local function onBeat(index)
+        if not running or finishing or not glow.Parent then return end
+        tweenWith(glow, TweenInfo.new(0.1, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+            Size = UDim2.fromOffset(350, 350), BackgroundTransparency = 0.8
+        })
+        task.delay(0.1, function()
+            if glow.Parent then
+                tweenWith(glow, TweenInfo.new(0.5, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+                    Size = UDim2.fromOffset(300, 300), BackgroundTransparency = 0.93
+                })
+            end
+        end)
+
+        if os.clock() - t0 > 1.6 then
+            for _, o in ipairs(letterObjs) do
+                tweenWith(o.sc, TweenInfo.new(0.08, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {Scale = 1.07})
+                task.delay(0.08, function()
+                    if o.sc.Parent and not finishing then
+                        tweenWith(o.sc, TweenInfo.new(0.35, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {Scale = 1})
+                    end
+                end)
+            end
+        end
+
+        if index % 2 == 0 then
+            local ring = make("Frame", {
+                AnchorPoint = Vector2.new(0.5, 0.5),
+                Position = UDim2.fromScale(0.5, 0.5),
+                Size = UDim2.fromOffset(60, 60),
+                BackgroundTransparency = 1,
+                ZIndex = 2
+            }, stage)
+            round(ring, 400)
+            local rs = make("UIStroke", {Color = GOLD, Thickness = 2, Transparency = 0.3}, ring)
+            local info = TweenInfo.new(2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+            tweenWith(ring, info, {Size = UDim2.fromOffset(620, 620)})
+            tweenWith(rs, info, {Transparency = 1})
+            task.delay(2.1, function() ring:Destroy() end)
+        end
+    end
+
+    -- دوران + نسبة
+    local conn
+    conn = RunService.Heartbeat:Connect(function()
+        if not intro.Parent then conn:Disconnect() return end
+        local el = os.clock() - t0
+        local beatIndex = math.floor((os.clock() - beatT0) / beatInterval)
+        if beatIndex < lastBeat then lastBeat = beatIndex end
+        if beatIndex > lastBeat then
+            lastBeat = beatIndex
+            onBeat(beatIndex)
+        end
+        ringA.Rotation = (el * 40) % 360
+        ringB.Rotation = (-(el * 60)) % 360
+        local p = math.clamp(el / INTRO_TIME, 0, 1)
+        fill.Size = UDim2.fromScale(p, 1)
+        pct.Text = math.floor(p * 100) .. "%"
+    end)
+
+    -- شرارات + موجات
+    task.spawn(function()
+        local n = 0
+        while running and gui.Parent and intro.Parent do
+            local size = math.random(3, 6)
+            local spark = make("Frame", {
+                Position = UDim2.new(math.random(), 0, 1, 10),
+                Size = UDim2.fromOffset(size, size),
+                BackgroundColor3 = math.random() < 0.5 and GOLD or GOLD_LIGHT,
+                BackgroundTransparency = 0.3,
+                BorderSizePixel = 0,
+                Rotation = math.random(0, 45),
+                ZIndex = 2
+            }, intro)
+            round(spark, 2)
+            local life = 3 + math.random() * 2
+            tweenWith(spark, TweenInfo.new(life, Enum.EasingStyle.Sine, Enum.EasingDirection.Out), {
+                Position = UDim2.new(spark.Position.X.Scale, 0, -0.05, 0),
+                BackgroundTransparency = 1
+            })
+            task.delay(life + 0.1, function() spark:Destroy() end)
+
+            n += 1
+            task.wait(UserInputService.TouchEnabled and 0.26 or 0.14)
+        end
+    end)
+
+    local function waitUntil(t)
+        while running and gui.Parent and not skipped and (os.clock() - t0) < t do
+            task.wait()
+        end
+    end
+
+    task.spawn(function()
+        waitUntil(INTRO_TIME - 0.8)
+
+        -- ختام الانميشن + تلاشي الأغنية
+        if running and not skipped and gui.Parent then
+            finishing = true
+            local info = TweenInfo.new(0.8, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+            for _, o in ipairs(letterObjs) do
+                tweenWith(o.sc, info, {Scale = 1.35})
+                tweenWith(o.l, info, {TextTransparency = 1})
+            end
+            if sound then tweenWith(sound, info, {Volume = 0}) end
+            waitUntil(INTRO_TIME)
+        end
+
+        running = false
+        if conn then conn:Disconnect() end
+
+        if sound then
+            tweenWith(sound, TweenInfo.new(0.25), {Volume = 0})
+            task.delay(0.3, function()
+                pcall(function() sound:Stop() end)
+                sound:Destroy()
+            end)
+        end
+
+        if not gui.Parent then return end
+
+        introFinished = true
+        tweenWith(intro, TweenInfo.new(0.7, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+            [useGroup and "GroupTransparency" or "BackgroundTransparency"] = 1
+        })
+        task.spawn(onDone)
+        task.delay(0.8, function()
+            if intro.Parent then intro:Destroy() end
+        end)
+    end)
+end
+
+local function addPressFx(root)
+    for _, obj in ipairs(root:GetDescendants()) do
+        if obj:IsA("TextButton") and obj.BackgroundTransparency < 1
+            and not obj:FindFirstChildOfClass("UIScale") then
+            local sc = make("UIScale", {Scale = 1}, obj)
+            obj.InputBegan:Connect(function(i)
+                if i.UserInputType == Enum.UserInputType.MouseButton1
+                    or i.UserInputType == Enum.UserInputType.Touch then
+                    tween(sc, 0.1, {Scale = 0.94})
+                end
+            end)
+            obj.InputEnded:Connect(function(i)
+                if i.UserInputType == Enum.UserInputType.MouseButton1
+                    or i.UserInputType == Enum.UserInputType.Touch then
+                    tweenWith(sc, TweenInfo.new(0.25, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {Scale = 1})
+                end
+            end)
+        end
+    end
+end
+for _, root in ipairs({main, settingsPanel, invitePopup, menu}) do
+    addPressFx(root)
+end
 
 applyTheme()
-print("NOVA: الواجهة اشتغلت ✅ | الدور: " .. tostring(role)
-    .. " | المكان: " .. (gui.Parent and gui.Parent:GetFullName() or "nil"))
-notify("مرحبًا بك في NOVA CHAT ✨")
+print("NOVA: الواجهة اشتغلت ✅ | الدور: " .. tostring(role))
 
-task.delay(3.2, function()
-    notify("سويلي فولو يا وحش Rabee1258")
+addMessage(publicMessages, "NOVA", "تم تشغيل الواجهة. اكتب /help للأوامر.", false)
+
+playIntro(function()
+    revealUI()
+    task.delay(0.7, function() notify("مرحبًا بك في NOVA CHAT ✨") end)
+    task.delay(3.8, function() notify("سويلي فولو يا وحش Rabee1258") end)
 end)
-
-addMessage(publicMessages, "NOVA", "تم تشغيل الواجهة.", false)
 
 end, function(e)
     return tostring(e) .. "\n" .. debug.traceback()
