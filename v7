@@ -1,4 +1,4 @@
--- NOVA CHAT v12 - STANDALONE (FIXED: local registers limit)
+-- NOVA CHAT v14 - STANDALONE
 -- شغّله مباشرة في الـ Executor، أو حطه LocalScript في StarterPlayerScripts.
 -- لا يحتاج سكربت سيرفر. الشات العام بينك وبين صاحبك يمر عبر ntfy.sh.
 
@@ -36,10 +36,13 @@ local playerGui = player:WaitForChild("PlayerGui")
 
 -- =====================================================
 -- الحسابات المسموح لها تشغّل السكربت (بالاسم، بدون حساسية حروف)
+-- OWNER = صاحب السكربت (ذهبي) | ADMIN = أدمن (أحمر)
 -- =====================================================
 local ALLOWED = {
     ["rabee1258"] = "OWNER",
-    ["rabee1258_3"] = "FRIEND",
+    ["rabee1258_3"] = "ADMIN",
+    ["ahem_9995"] = "ADMIN",
+    ["ahem_37577"] = "ADMIN",
 }
 
 -- true = أي حساب يقدر يشغّل السكربت (يدخل كعضو عادي بدون أوامر الإدمن)
@@ -52,7 +55,7 @@ local PERMA_BANNED = {
     -- "BadPlayer2",
 }
 
--- أضف هنا أسماء حسابات الإدمنز
+-- أضف هنا أسماء حسابات إدمنز إضافية
 local ADMINS = {
     -- "AdminName1",
     -- "AdminName2",
@@ -79,9 +82,10 @@ if not role then
 end
 
 local isAdmin = role == "OWNER" or role == "ADMIN" or role == "MAP_OWNER"
+-- /announce و /clearall: فقط لصاحب السكربت والإدمنز (مو لصاحب الماب)
+local isScriptStaff = role == "OWNER" or role == "ADMIN"
 local roleLabelText = ({
     OWNER = "Rabee1258 | THE OWNER",
-    FRIEND = "Rabee1258_3 | FRIEND",
     ADMIN = player.Name .. " | ADMIN",
     MAP_OWNER = player.Name .. " | MAP OWNER",
     MEMBER = player.Name .. " | MEMBER",
@@ -295,6 +299,241 @@ do
     end
 end
 
+-- =====================================================
+-- شاشة الحظر: تظهر للمحظور بدل الواجهة (مستقلة، تشتغل حتى قبل ما تنبني الواجهة)
+-- =====================================================
+local function showBanScreen(e)
+    local okScreen, errScreen = pcall(function()
+        local oldScreen = playerGui:FindFirstChild("NOVABan") or guiParent:FindFirstChild("NOVABan")
+        if oldScreen then oldScreen:Destroy() end
+
+        local RED = Color3.fromRGB(214, 72, 72)
+        local GOLD_C = Color3.fromRGB(212, 175, 55)
+        local GOLD_L = Color3.fromRGB(255, 232, 150)
+        local MUTED_C = Color3.fromRGB(165, 158, 185)
+        local TEXT_C = Color3.fromRGB(245, 242, 255)
+
+        local function mk(class, props, parent)
+            local obj = Instance.new(class)
+            for k, v in pairs(props) do obj[k] = v end
+            obj.Parent = parent
+            return obj
+        end
+        local function corner(obj, radius)
+            mk("UICorner", {CornerRadius = UDim.new(0, radius)}, obj)
+        end
+
+        local screen = mk("ScreenGui", {
+            Name = "NOVABan",
+            ResetOnSpawn = false,
+            DisplayOrder = 300,
+            IgnoreGuiInset = true
+        }, nil)
+        if syn and syn.protect_gui then pcall(syn.protect_gui, screen) end
+        if not pcall(function() screen.Parent = guiParent end) or not screen.Parent then
+            screen.Parent = playerGui
+        end
+
+        local overlay = mk("TextButton", {
+            Size = UDim2.fromScale(1, 1),
+            BackgroundColor3 = Color3.fromRGB(6, 6, 9),
+            BackgroundTransparency = 1,
+            BorderSizePixel = 0,
+            AutoButtonColor = false,
+            Text = "",
+            ZIndex = 1
+        }, screen)
+        TweenService:Create(overlay, TweenInfo.new(0.5, Enum.EasingStyle.Quad),
+            {BackgroundTransparency = 0.1}):Play()
+
+        local camera = workspace.CurrentCamera
+        local vp = camera and camera.ViewportSize or Vector2.new(1280, 720)
+        local fit = math.clamp(math.min((vp.X - 24) / 340, (vp.Y - 24) / 330), 0.5, 1)
+
+        local card = mk("CanvasGroup", {
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.fromScale(0.5, 0.5),
+            Size = UDim2.fromOffset(340, 330),
+            BackgroundColor3 = Color3.fromRGB(17, 16, 21),
+            BorderSizePixel = 0,
+            GroupTransparency = 1,
+            ZIndex = 2
+        }, overlay)
+        corner(card, 18)
+        local cardScale = mk("UIScale", {Scale = fit * 0.82}, card)
+        local cardStroke = mk("UIStroke", {Color = RED, Thickness = 2, Transparency = 0.1}, card)
+
+        TweenService:Create(card, TweenInfo.new(0.45, Enum.EasingStyle.Quad),
+            {GroupTransparency = 0}):Play()
+        TweenService:Create(cardScale, TweenInfo.new(0.65, Enum.EasingStyle.Back, Enum.EasingDirection.Out),
+            {Scale = fit}):Play()
+        TweenService:Create(cardStroke,
+            TweenInfo.new(1.4, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true),
+            {Transparency = 0.7}):Play()
+
+        -- أيقونة الحظر (تنبض)
+        local icon = mk("TextLabel", {
+            AnchorPoint = Vector2.new(0.5, 0),
+            Position = UDim2.new(0.5, 0, 0, 14),
+            Size = UDim2.fromOffset(100, 72),
+            BackgroundTransparency = 1,
+            Text = "🚫",
+            TextSize = 54,
+            Font = Enum.Font.GothamBold,
+            TextColor3 = RED,
+            ZIndex = 3
+        }, card)
+        local iconScale = mk("UIScale", {Scale = 1}, icon)
+        TweenService:Create(iconScale,
+            TweenInfo.new(0.9, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true),
+            {Scale = 1.14}):Play()
+
+        mk("TextLabel", {
+            Position = UDim2.fromOffset(0, 92),
+            Size = UDim2.new(1, 0, 0, 30),
+            BackgroundTransparency = 1,
+            Text = "تم حظرك من الشات",
+            TextSize = 22,
+            Font = Enum.Font.GothamBold,
+            TextColor3 = TEXT_C,
+            ZIndex = 3
+        }, card)
+
+        mk("TextLabel", {
+            Position = UDim2.fromOffset(0, 124),
+            Size = UDim2.new(1, 0, 0, 18),
+            BackgroundTransparency = 1,
+            Text = "ما تقدر تستخدم السكربت حاليًا",
+            TextSize = 13,
+            Font = Enum.Font.Gotham,
+            TextColor3 = MUTED_C,
+            ZIndex = 3
+        }, card)
+
+        -- لوحة التفاصيل
+        local info = mk("Frame", {
+            Position = UDim2.fromOffset(16, 152),
+            Size = UDim2.new(1, -32, 0, 86),
+            BackgroundColor3 = Color3.fromRGB(30, 28, 36),
+            BorderSizePixel = 0,
+            ZIndex = 3
+        }, card)
+        corner(info, 12)
+
+        local function infoRow(y, label, valueColor)
+            mk("TextLabel", {
+                Position = UDim2.fromOffset(14, y),
+                Size = UDim2.fromOffset(110, 22),
+                BackgroundTransparency = 1,
+                Text = label,
+                TextSize = 13,
+                Font = Enum.Font.Gotham,
+                TextColor3 = MUTED_C,
+                TextXAlignment = Enum.TextXAlignment.Left,
+                ZIndex = 4
+            }, info)
+            return mk("TextLabel", {
+                AnchorPoint = Vector2.new(1, 0),
+                Position = UDim2.new(1, -14, 0, y),
+                Size = UDim2.fromOffset(180, 22),
+                BackgroundTransparency = 1,
+                Text = "",
+                TextSize = 14,
+                Font = Enum.Font.GothamBold,
+                TextColor3 = valueColor,
+                TextXAlignment = Enum.TextXAlignment.Right,
+                TextTruncate = Enum.TextTruncate.AtEnd,
+                ZIndex = 4
+            }, info)
+        end
+
+        local timeValue = infoRow(12, "المدة المتبقية", GOLD_L)
+        local byValue = infoRow(46, "بواسطة", TEXT_C)
+        byValue.Text = tostring(e.by or "الإدارة")
+
+        local footer = mk("TextLabel", {
+            Position = UDim2.fromOffset(12, 246),
+            Size = UDim2.new(1, -24, 0, 18),
+            BackgroundTransparency = 1,
+            Text = "إذا تعتقد إن الحظر بالغلط تواصل مع الإدارة",
+            TextSize = 11,
+            Font = Enum.Font.Gotham,
+            TextColor3 = MUTED_C,
+            ZIndex = 3
+        }, card)
+
+        local closeBtn = mk("TextButton", {
+            AnchorPoint = Vector2.new(0.5, 0),
+            Position = UDim2.new(0.5, 0, 0, 274),
+            Size = UDim2.fromOffset(150, 40),
+            BackgroundColor3 = GOLD_C,
+            BorderSizePixel = 0,
+            Text = "إغلاق",
+            TextSize = 15,
+            Font = Enum.Font.GothamBold,
+            TextColor3 = Color3.fromRGB(9, 9, 12),
+            ZIndex = 3
+        }, card)
+        corner(closeBtn, 20)
+        local btnScale = mk("UIScale", {Scale = 1}, closeBtn)
+        closeBtn.MouseEnter:Connect(function()
+            TweenService:Create(btnScale, TweenInfo.new(0.18, Enum.EasingStyle.Quint), {Scale = 1.05}):Play()
+        end)
+        closeBtn.MouseLeave:Connect(function()
+            TweenService:Create(btnScale, TweenInfo.new(0.18, Enum.EasingStyle.Quint), {Scale = 1}):Play()
+        end)
+
+        local closing = false
+        local function closeScreen()
+            if closing then return end
+            closing = true
+            TweenService:Create(card, TweenInfo.new(0.3, Enum.EasingStyle.Quad),
+                {GroupTransparency = 1}):Play()
+            TweenService:Create(cardScale, TweenInfo.new(0.3, Enum.EasingStyle.Quint, Enum.EasingDirection.In),
+                {Scale = fit * 0.88}):Play()
+            TweenService:Create(overlay, TweenInfo.new(0.35, Enum.EasingStyle.Quad),
+                {BackgroundTransparency = 1}):Play()
+            task.delay(0.4, function()
+                if screen.Parent then screen:Destroy() end
+            end)
+        end
+        closeBtn.Activated:Connect(closeScreen)
+
+        -- عدّاد حي للمدة المتبقية
+        local function fmt(secs)
+            secs = math.max(0, math.floor(secs))
+            local d = math.floor(secs / 86400)
+            local h = math.floor(secs % 86400 / 3600)
+            local m = math.floor(secs % 3600 / 60)
+            local s = secs % 60
+            local clock = string.format("%02d:%02d:%02d", h, m, s)
+            return d > 0 and (d .. " يوم  " .. clock) or clock
+        end
+
+        task.spawn(function()
+            while screen.Parent and not closing do
+                if not e.exp or e.exp == 0 then
+                    timeValue.Text = "دائم ♾"
+                    timeValue.TextColor3 = RED
+                    return
+                end
+                local left = e.exp - os.time()
+                if left <= 0 then
+                    timeValue.Text = "انتهى الحظر ✅"
+                    timeValue.TextColor3 = Color3.fromRGB(110, 220, 130)
+                    footer.Text = "تقدر تشغّل السكربت من جديد الحين"
+                    return
+                end
+                timeValue.Text = fmt(left)
+                task.wait(1)
+            end
+        end)
+    end)
+    if not okScreen then
+        warn("NOVA ban screen error: " .. tostring(errScreen))
+    end
+end
+
 -- المحظور ما يقدر يشغّل السكربت (الأونر ما ينحظر أبدًا)
 do
     local myBan = Bans.find(player.Name, player.UserId)
@@ -302,6 +541,7 @@ do
         local msg = "أنت محظور من NOVA | المدة: " .. Bans.remaining(myBan)
         warn("NOVA: " .. msg)
         notifyCore("NOVA", msg)
+        showBanScreen(myBan)
         return
     end
 end
@@ -310,26 +550,75 @@ end
 -- المقدمة (Intro)
 -- =====================================================
 local INTRO_ENABLED = true
-local INTRO_SOUND_ID = 0
+local INTRO_SOUND_ID = 1846088038
 local INTRO_SONG_START = 10
-local INTRO_SONG_LENGTH = 10
+local INTRO_SONG_LENGTH = 14
 
 local GOLD = Color3.fromRGB(212, 175, 55)
-local BLACK = Color3.fromRGB(9, 9, 12)
-local PANEL = Color3.fromRGB(17, 16, 21)
+local BLACK = Color3.fromRGB(8, 8, 12)
+local PANEL = Color3.fromRGB(15, 14, 21)
 local TEXT = Color3.fromRGB(245, 242, 255)
 local MUTED = Color3.fromRGB(165, 158, 185)
-local DARK_BUTTON = Color3.fromRGB(30, 28, 36)
+local DARK_BUTTON = Color3.fromRGB(31, 29, 41)
 local WHITE = Color3.new(1, 1, 1)
 local GOLD_LIGHT = Color3.fromRGB(255, 232, 150)
 local GOLD_DARK = Color3.fromRGB(150, 112, 24)
+
+-- ألوان الأدوار (جدول واحد عشان نوفّر الـ registers)
+local Theme = {
+    RED = Color3.fromRGB(226, 64, 64),
+    RED_LIGHT = Color3.fromRGB(255, 130, 130),
+    RED_DARK = Color3.fromRGB(128, 26, 30),
+    MEMBER = Color3.fromRGB(205, 200, 228),
+}
 
 -- =====================================================
 -- STICKERS | ضع أكواد الملصقات هنا
 -- =====================================================
 local STICKERS = {
-    8373881910,
-    -- 1234567890,
+    8373881918,
+    248214938,
+    11818627075,
+    9180622670,
+    9605261863,
+    10491133376,
+    8395655531,
+    4874866339,
+    4628177781,
+    10729455663,
+    1481738249,
+    2939688117,
+    348864556,
+    6960663581,
+    11648237431,
+    11012215808,
+    78969295,
+    7978447895,
+    12623079321,
+    8384494051,
+    6742954963,
+    5204589597,
+    11623459250,
+    10952294514,
+    36787066,
+    5399142179,
+    6211828236,
+    9795319439,
+    7978226708,
+    10901055606,
+    7057161960,
+    13667631446,
+    14998461841,
+    5987285437,
+    10790212626,
+    10204069544,
+    10868459539,
+    587099934,
+    11453861177,
+    12053823662,
+    15683933504,
+    7915312902,
+    94349156,
 }
 
 local accent = GOLD
@@ -555,7 +844,16 @@ local ownerLabel = make("TextLabel", {
 }, main)
 
 ownerLabel.TextColor3 = WHITE
-themed(ownerLabel, 90)
+do
+    local g = themed(ownerLabel, 90)
+    if role == "ADMIN" then
+        -- الأدمن: شارة حمراء بدل الذهبي
+        for i = #themeGradients, 1, -1 do
+            if themeGradients[i].gradient == g then table.remove(themeGradients, i) end
+        end
+        g.Color = ColorSequence.new(Theme.RED_LIGHT, Theme.RED_DARK)
+    end
+end
 
 local closeButton = make("TextButton", {
     AnchorPoint = Vector2.new(1, 0),
@@ -766,35 +1064,49 @@ local function notify(message)
     end)
 end
 
--- Message rows
-local ownNames = {}
+-- =====================================================
+-- أسماء RGB (يشوفها الكل): جدول واحد بدل عدة متغيرات
+-- NameFx.rgb[userId] = true  ->  اسم هذا اللاعب RGB عند الكل
+-- =====================================================
+local NameFx = {rgb = {}, entries = {}, tags = {}}
 
-local function styleOwnName(entry)
-    if rgbNameEnabled then
+function NameFx.style(entry)
+    if NameFx.rgb[entry.userId] then
         entry.label.TextColor3 = WHITE
         entry.gradient.Enabled = true
     else
-        entry.label.TextColor3 = GOLD
+        entry.label.TextColor3 = entry.base
         entry.gradient.Enabled = false
     end
 end
 
-local function refreshOwnNames()
-    for i = #ownNames, 1, -1 do
-        local entry = ownNames[i]
+function NameFx.refresh()
+    local list = NameFx.entries
+    for i = #list, 1, -1 do
+        local entry = list[i]
         if entry.label.Parent then
-            styleOwnName(entry)
+            NameFx.style(entry)
         else
-            table.remove(ownNames, i)
+            table.remove(list, i)
         end
     end
 end
 
-local function registerOwnName(label, gradient)
-    local entry = {label = label, gradient = gradient}
-    ownNames[#ownNames + 1] = entry
-    if #ownNames > 80 then table.remove(ownNames, 1) end
-    styleOwnName(entry)
+function NameFx.register(label, gradient, userId, base)
+    local entry = {label = label, gradient = gradient, userId = userId, base = base}
+    local list = NameFx.entries
+    list[#list + 1] = entry
+    if #list > 150 then table.remove(list, 1) end
+    NameFx.style(entry)
+end
+
+function NameFx.set(userId, on)
+    if not userId then return end
+    on = on and true or nil
+    if NameFx.rgb[userId] == on then return end
+    NameFx.rgb[userId] = on
+    NameFx.refresh()
+    if NameFx.onChange then pcall(NameFx.onChange, userId) end
 end
 
 local msgs = {}
@@ -849,12 +1161,24 @@ local function addMessage(list, name, message, isOwn, imageId, meta)
         Padding = UDim.new(0, 3)
     }, body)
 
+    -- دور الكاتب: ذهبي للأونر، أحمر للأدمن، وهادئ للباقي
+    local uid = isOwn and player.UserId or (meta and meta.authorId)
+    local senderName = (meta and meta.pn) or (isOwn and player.Name) or nil
+    local nameRole = senderName and ALLOWED[string.lower(senderName)]
+    local nameBase = nameRole == "OWNER" and GOLD
+        or nameRole == "ADMIN" and Theme.RED_LIGHT
+        or name == "NOVA" and GOLD
+        or Theme.MEMBER
+    local badge = nameRole == "OWNER" and "👑 "
+        or nameRole == "ADMIN" and "🛡 "
+        or ""
+
     local nameLabel = make("TextLabel", {
         BackgroundTransparency = 1,
         AutomaticSize = Enum.AutomaticSize.X,
         Size = UDim2.fromOffset(0, 18),
-        Text = name .. ":",
-        TextColor3 = GOLD,
+        Text = badge .. name .. ":",
+        TextColor3 = nameBase,
         TextSize = 14,
         Font = Enum.Font.GothamBold,
         TextTransparency = 1,
@@ -904,12 +1228,12 @@ local function addMessage(list, name, message, isOwn, imageId, meta)
     }
     if entry.id then msgs[entry.id] = entry end
 
-    if isOwn then
+    if uid then
         local nameGradient = make("UIGradient", {
             Color = rainbowSequence(0),
             Enabled = false
         }, nameLabel)
-        registerOwnName(nameLabel, nameGradient)
+        NameFx.register(nameLabel, nameGradient, uid, nameBase)
     end
 
     row.InputBegan:Connect(function(obj)
@@ -1001,7 +1325,7 @@ do
                 end
             end
         end
-        playTween(bubble, info, {StudsOffset = Vector3.new(0, 3.5, 0)})
+        playTween(bubble, info, {StudsOffset = Vector3.new(0, 5.7, 0)})
 
         task.delay(info.Time + 0.05, function()
             if bubble.Parent then bubble:Destroy() end
@@ -1025,7 +1349,7 @@ do
             Name = "NOVA_LocalBubble",
             Adornee = head,
             Size = imageId and UDim2.fromOffset(110, 110) or UDim2.fromOffset(210, 62),
-            StudsOffset = Vector3.new(0, 2.4, 0),
+            StudsOffset = Vector3.new(0, 4.6, 0),
             AlwaysOnTop = true,
             MaxDistance = 45
         }, gui)
@@ -1079,13 +1403,154 @@ do
         else
             playTween(content, BUBBLE_FADE_IN, {TextTransparency = 0})
         end
-        playTween(bubble, BUBBLE_RISE, {StudsOffset = Vector3.new(0, 3, 0)})
+        playTween(bubble, BUBBLE_RISE, {StudsOffset = Vector3.new(0, 5.2, 0)})
 
         local hold = imageId and 4 or math.clamp(2.5 + #tostring(message) * 0.04, 3, 7)
         task.delay(hold, function()
             if activeBubbles[target] == bubble then activeBubbles[target] = nil end
             dismissBubble(bubble)
         end)
+    end
+end
+
+-- =====================================================
+-- شارات فوق الراس: صاحب السكربت (ذهبي) + الأدمنز (أحمر) + اسم RGB
+-- تعتمد على اسم الحساب الحقيقي للاعب داخل اللعبة، يشوفها كل من يشغّل NOVA
+-- =====================================================
+do
+    local STYLES = {
+        OWNER = {text = "صاحب السكربت", icon = "👑", main = GOLD_LIGHT, mid = GOLD, dark = GOLD_DARK},
+        ADMIN = {text = "ADMIN", icon = "🛡", main = Theme.RED_LIGHT, mid = Theme.RED, dark = Theme.RED_DARK},
+    }
+    local boards = {}
+
+    local function sheen(s)
+        return ColorSequence.new({
+            ColorSequenceKeypoint.new(0, s.dark),
+            ColorSequenceKeypoint.new(0.35, s.mid),
+            ColorSequenceKeypoint.new(0.5, s.main),
+            ColorSequenceKeypoint.new(0.65, s.mid),
+            ColorSequenceKeypoint.new(1, s.dark)
+        })
+    end
+
+    function NameFx.refreshTag(plr)
+        local old = boards[plr]
+        if old then
+            boards[plr] = nil
+            old:Destroy()
+        end
+        for i = #NameFx.tags, 1, -1 do
+            if not NameFx.tags[i].label.Parent then table.remove(NameFx.tags, i) end
+        end
+        if not gui.Parent then return end
+
+        local s = STYLES[ALLOWED[string.lower(plr.Name)] or ""]
+        local rgbOn = NameFx.rgb[plr.UserId]
+        if not s and not rgbOn then return end
+        local head = plr.Character and plr.Character:FindFirstChild("Head")
+        if not head then return end
+
+        local height = (s and 26 or 0) + (rgbOn and 22 or 0) + ((s and rgbOn) and 2 or 0)
+        local board = make("BillboardGui", {
+            Name = "NOVA_Tag",
+            Adornee = head,
+            Size = UDim2.fromOffset(220, height),
+            StudsOffset = Vector3.new(0, 3.2, 0),
+            AlwaysOnTop = true,
+            MaxDistance = 90,
+            LightInfluence = 0,
+            ResetOnSpawn = false
+        }, gui)
+        boards[plr] = board
+
+        make("UIListLayout", {
+            FillDirection = Enum.FillDirection.Vertical,
+            HorizontalAlignment = Enum.HorizontalAlignment.Center,
+            VerticalAlignment = Enum.VerticalAlignment.Bottom,
+            SortOrder = Enum.SortOrder.LayoutOrder,
+            Padding = UDim.new(0, 2)
+        }, board)
+
+        if s then
+            local pill = make("Frame", {
+                AutomaticSize = Enum.AutomaticSize.X,
+                Size = UDim2.fromOffset(0, 26),
+                BackgroundColor3 = Color3.fromRGB(12, 11, 16),
+                BackgroundTransparency = 0.2,
+                BorderSizePixel = 0,
+                LayoutOrder = 1
+            }, board)
+            round(pill, 13)
+            make("UIPadding", {
+                PaddingLeft = UDim.new(0, 12),
+                PaddingRight = UDim.new(0, 12)
+            }, pill)
+            local stroke = make("UIStroke", {
+                Color = s.mid,
+                Thickness = 1.5,
+                Transparency = 0.1
+            }, pill)
+            TweenService:Create(stroke,
+                TweenInfo.new(1.3, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true),
+                {Transparency = 0.6}):Play()
+
+            local label = make("TextLabel", {
+                AutomaticSize = Enum.AutomaticSize.X,
+                Size = UDim2.fromOffset(0, 26),
+                BackgroundTransparency = 1,
+                Text = s.icon .. " " .. s.text,
+                TextColor3 = WHITE,
+                Font = Enum.Font.GothamBlack,
+                TextSize = 15
+            }, pill)
+            local g = make("UIGradient", {
+                Color = sheen(s),
+                Offset = Vector2.new(-0.6, 0)
+            }, label)
+            TweenService:Create(g,
+                TweenInfo.new(1.8, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true),
+                {Offset = Vector2.new(0.6, 0)}):Play()
+        end
+
+        if rgbOn then
+            local nameLabel = make("TextLabel", {
+                AutomaticSize = Enum.AutomaticSize.X,
+                Size = UDim2.fromOffset(0, 22),
+                BackgroundTransparency = 1,
+                Text = plr.DisplayName,
+                TextColor3 = WHITE,
+                TextStrokeTransparency = 0.6,
+                Font = Enum.Font.GothamBold,
+                TextSize = 17,
+                LayoutOrder = 2
+            }, board)
+            local g = make("UIGradient", {Color = rainbowSequence(0)}, nameLabel)
+            NameFx.tags[#NameFx.tags + 1] = {label = nameLabel, gradient = g}
+        end
+    end
+
+    local function watch(plr)
+        local function onChar(char)
+            task.spawn(function()
+                if char:WaitForChild("Head", 8) then NameFx.refreshTag(plr) end
+            end)
+        end
+        connections[#connections + 1] = plr.CharacterAdded:Connect(onChar)
+        if plr.Character then onChar(plr.Character) end
+    end
+
+    for _, p in ipairs(Players:GetPlayers()) do watch(p) end
+    connections[#connections + 1] = Players.PlayerAdded:Connect(watch)
+    connections[#connections + 1] = Players.PlayerRemoving:Connect(function(p)
+        local b = boards[p]
+        boards[p] = nil
+        if b then b:Destroy() end
+    end)
+
+    NameFx.onChange = function(userId)
+        local p = Players:GetPlayerByUserId(userId)
+        if p then NameFx.refreshTag(p) end
     end
 end
 
@@ -1239,11 +1704,11 @@ do
     local COMMANDS = {
         {cmd = "/help", usage = "/help", desc = "عرض الأوامر"},
         {cmd = "/name", usage = "/name اسم", desc = "تغيير اسم العرض"},
-        {cmd = "/rgbname", usage = "/rgbname", desc = "اسم ملوّن RGB"},
+        {cmd = "/rgbname", usage = "/rgbname", desc = "اسم RGB يشوفه الكل"},
         {cmd = "/size", usage = "/size s|m|l|xl", desc = "حجم الواجهة"},
         {cmd = "/clear", usage = "/clear", desc = "مسح الرسائل الظاهرة"},
-        {cmd = "/announce", usage = "/announce نص", desc = "إعلان للجميع", admin = true},
-        {cmd = "/clearall", usage = "/clearall", desc = "مسح الشات للجميع", admin = true},
+        {cmd = "/announce", usage = "/announce نص", desc = "إعلان للجميع", admin = true, staff = true},
+        {cmd = "/clearall", usage = "/clearall", desc = "مسح الشات للجميع", admin = true, staff = true},
         {cmd = "/mute", usage = "/mute اسم", desc = "كتم لاعب", admin = true},
         {cmd = "/unmute", usage = "/unmute اسم", desc = "فك الكتم", admin = true},
         {cmd = "/ban", usage = "/ban اسم [مدة]", desc = "حظر (بدون مدة = دائم)", admin = true},
@@ -1290,7 +1755,9 @@ do
 
         local count = 0
         for i, c in ipairs(COMMANDS) do
-            if (not c.admin or isAdmin) and c.cmd:sub(1, #first) == first then
+            if (not c.admin or isAdmin)
+                and (not c.staff or isScriptStaff)
+                and c.cmd:sub(1, #first) == first then
                 count += 1
                 local color = c.admin and "#FFE896" or "#F5F2FF"
                 local row = make("TextButton", {
@@ -2258,6 +2725,12 @@ local function senderIsPrivileged(d)
     return false
 end
 
+-- صاحب السكربت أو إدمن السكربت فقط (بدون صاحب الماب): /announce و /clearall
+local function senderIsStaff(d)
+    local senderRole = ALLOWED[string.lower(tostring(d.pn or ""))]
+    return senderRole == "OWNER" or senderRole == "ADMIN"
+end
+
 local function isMuted(d, name)
     if senderIsPrivileged(d) then return false end
     if muted[string.lower(name)] then return true end
@@ -2775,6 +3248,8 @@ local function makeRelay(topic, sinceInit)
         data.pn = player.Name
         data.j = game.JobId
         data.dn = displayName
+        -- rg = اسمي RGB (كل الرسائل تحمله عشان اللي يدخل بعدين يشوفه)
+        data.rg = rgbNameEnabled and true or nil
         local body = HttpService:JSONEncode(data)
         task.spawn(function()
             pcall(req, {Url = URL, Method = "POST", Body = body})
@@ -3064,13 +3539,16 @@ task.spawn(function()
             if playersPanel.Visible then Private.refreshList() end
         end
 
+        -- مزامنة حالة RGB للاسم (يشوفها الكل)
+        if d.u then NameFx.set(d.u, d.rg == true) end
+
         if kind == "text" then
             if id and msgs[id] then return end
             if isMuted(d, name) then return end
             local text = clip(d.m, 200)
             if text == "" then return end
             addMessage(publicMessages, name, text, false, nil, {
-                id = id, authorId = d.u, synced = id ~= nil
+                id = id, authorId = d.u, synced = id ~= nil, pn = d.pn
             })
             local sender = Players:GetPlayerByUserId(tonumber(d.u) or 0)
             if sender then showLocalBubble(text, nil, sender) end
@@ -3085,7 +3563,7 @@ task.spawn(function()
             if not stickerId then return end
             local imageId = toImage(stickerId)
             addMessage(publicMessages, name, "", false, imageId, {
-                id = id, authorId = d.u, synced = id ~= nil, stickerId = stickerId
+                id = id, authorId = d.u, synced = id ~= nil, stickerId = stickerId, pn = d.pn
             })
             local sender = Players:GetPlayerByUserId(tonumber(d.u) or 0)
             if sender then showLocalBubble(nil, imageId, sender) end
@@ -3114,8 +3592,13 @@ task.spawn(function()
                 notify("تم إلغاء التثبيت")
             end
 
-        elseif kind == "announce" or kind == "clear"
-            or kind == "mute" or kind == "unmute" then
+        elseif kind == "announce" or kind == "clear" then
+            -- فقط صاحب السكربت وإدمنز السكربت (مو صاحب الماب)
+            if senderIsStaff(d) then
+                applyAdmin(kind, clip(d.m, 200), name)
+            end
+
+        elseif kind == "mute" or kind == "unmute" then
             if senderIsPrivileged(d) then
                 applyAdmin(kind, clip(d.m, 200), name)
             end
@@ -3142,6 +3625,7 @@ task.spawn(function()
                     if mine and role ~= "OWNER" then
                         notifyCore("NOVA", "تم حظرك من NOVA | " .. Bans.remaining(mine))
                         shutdownScript()
+                        showBanScreen(mine)
                         return
                     end
                     addSystem("🚫 " .. tostring(d.n) .. " تم حظره ("
@@ -3162,6 +3646,7 @@ task.spawn(function()
 
         elseif kind == "leave" then
             Private.presence[d.u] = nil
+            NameFx.set(d.u, false)
             addSystem(name .. " خرج")
         end
     end
@@ -3204,15 +3689,19 @@ local function sendMessage()
 
     if command == "/help" then
         addSystem("الأوامر: /rgbname  /name اسم  /clear  /size s|m|l|رقم")
+        if isScriptStaff then
+            addSystem("أوامر صاحب السكربت والإدمنز: /announce نص  /clearall")
+        end
         if isAdmin then
-            addSystem("أوامر الإدمن: /announce نص  /clearall  /mute اسم  /unmute اسم  /ban اسم [مدة]  /unban اسم  /banlist")
+            addSystem("أوامر الإدمن: /mute اسم  /unmute اسم  /ban اسم [مدة]  /unban اسم  /banlist")
         end
         input.Text = ""
         return
     elseif command == "/rgbname" then
         rgbNameEnabled = not rgbNameEnabled
-        refreshOwnNames()
-        notify(rgbNameEnabled and "RGB للاسم: ON" or "RGB للاسم: OFF")
+        NameFx.set(player.UserId, rgbNameEnabled)
+        if relayPost then relayPost({k = "rgbname", n = displayName}) end
+        notify(rgbNameEnabled and "RGB للاسم: ON (الكل يشوفه 🌈)" or "RGB للاسم: OFF")
         input.Text = ""
         return
     elseif command == "/name" then
@@ -3242,10 +3731,17 @@ local function sendMessage()
     elseif command == "/announce" or command == "/clearall"
         or command == "/mute" or command == "/unmute" then
         input.Text = ""
+
+        -- /announce و /clearall: فقط صاحب السكربت والإدمنز
+        if (command == "/announce" or command == "/clearall") and not isScriptStaff then
+            notify("هذا الأمر لصاحب السكربت والإدمنز فقط")
+            return
+        end
         if not isAdmin then
             notify("هذا الأمر للإدمن وصاحب الماب فقط")
             return
         end
+
         local arg = clip((rest or ""):match("^%s*(.-)%s*$") or "", 200)
         if command == "/clearall" then
             applyAdmin("clear", "", displayName)
@@ -3595,12 +4091,15 @@ do
             stickerButton.TextColor3 = accent
         end
 
-        if rgbNameEnabled and #ownNames > 0 then
+        -- أسماء RGB (للشات وفوق الراس) تتحرك عند أي لاعب مفعّلها
+        if next(NameFx.rgb) ~= nil then
             namePhase = (namePhase + step * 0.35) % 1
             local sequence = rainbowSequence(namePhase)
-            for _, entry in ipairs(ownNames) do
-                if entry.label.Parent then
-                    entry.gradient.Color = sequence
+            for _, list in ipairs({NameFx.entries, NameFx.tags}) do
+                for _, entry in ipairs(list) do
+                    if entry.label.Parent and entry.gradient.Enabled then
+                        entry.gradient.Color = sequence
+                    end
                 end
             end
         end
@@ -3875,7 +4374,7 @@ do
             Position = UDim2.new(0.5, 0, 1, -34),
             Size = UDim2.fromOffset(240, 16),
             BackgroundTransparency = 1,
-            Text = "اضغط في أي مكان للتخطي",
+            Text = "اضغط في أي مكان لتخطي التحميل",
             TextColor3 = MUTED,
             TextSize = 11,
             Font = Enum.Font.Gotham,
