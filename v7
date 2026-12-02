@@ -1,4 +1,4 @@
-POST https://encrypt-x.scriptobfuscator2.workers.dev/obfuscate?auth=YOUR_KEY&Id=YOUR_CUSTOM_ID
+POST https://encrypt-x.scriptobfuscator2.workers.dev/obfuscate?auth=1234&Id=056837750
     
 Headers {"Content-Type": "application/json"}
 Body: {
