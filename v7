@@ -378,10 +378,30 @@ do
 
     -- Global announcements: Cloudflare Worker validates the admin token server-side.
     -- The token is read from a per-admin workspace file, never embedded in this Lua file.
+    Bans.announceFailure = nil
+    Bans.announceTokenFile = ANNOUNCE_TOKEN_FILE
+
     function Bans.publishAnnouncement(message)
-        if not req or not Bans.announceWorkerBase or not announceToken then return false end
+        Bans.announceFailure = nil
+        if type(req) ~= "function" then
+            Bans.announceFailure = "الـ Executor لا يوفر request/http_request"
+            return false
+        end
+        if not Bans.announceWorkerBase then
+            Bans.announceFailure = "رابط ANNOUNCEMENTS_WORKER_URL غير صالح"
+            return false
+        end
+        if not announceToken then
+            Bans.announceFailure = "ملف التوكن غير موجود في Workspace: " .. ANNOUNCE_TOKEN_FILE
+            return false
+        end
+
         local safeMessage = tostring(message or ""):match("^%s*(.-)%s*$") or ""
-        if safeMessage == "" or #safeMessage > 800 then return false end
+        if safeMessage == "" or #safeMessage > 200 then
+            Bans.announceFailure = "نص الإعلان فارغ أو أطول من 200 حرف"
+            return false
+        end
+
         local okPost, response = pcall(req, {
             Url = Bans.announceWorkerBase .. "/announce",
             Method = "POST",
@@ -391,10 +411,44 @@ do
             },
             Body = HttpService:JSONEncode({m = safeMessage})
         })
-        if not okPost or type(response) ~= "table" then return false end
-        local status = tonumber(response.StatusCode or response.status_code)
-        if status then return status >= 200 and status < 300 end
-        return response.Success ~= false and response.success ~= false
+        if not okPost then
+            Bans.announceFailure = "فشل اتصال Executor بـ Cloudflare"
+            return false
+        end
+        if type(response) ~= "table" then
+            Bans.announceFailure = "استجابة غير مفهومة من Cloudflare"
+            return false
+        end
+
+        local status = tonumber(response.StatusCode or response.StatusCodeValue or response.status_code)
+        local responseBody = tostring(response.Body or response.body or "")
+        local decoded
+        if responseBody ~= "" then
+            local okJson, value = pcall(HttpService.JSONDecode, HttpService, responseBody)
+            if okJson and type(value) == "table" then decoded = value end
+        end
+
+        if status and status >= 200 and status < 300 then
+            return true
+        elseif status == 401 or status == 403 then
+            Bans.announceFailure = "Cloudflare رفض التوكن. تأكد من أن ADMIN_TOKENS هو السر المطابق لملفات التوكن ثم Deploy"
+        elseif status == 503 then
+            Bans.announceFailure = "سر UPSTREAM_TOPIC مفقود أو غير صحيح في Cloudflare"
+        elseif status == 502 then
+            Bans.announceFailure = "Cloudflare لا يستطيع الوصول إلى خدمة الترحيل ntfy"
+        elseif status then
+            Bans.announceFailure = "Cloudflare أعاد HTTP " .. tostring(status)
+        else
+            if response.Success == false or response.success == false then
+                Bans.announceFailure = "طلب الإعلان فشل؛ تحقق من سجل Worker في Cloudflare"
+            else
+                return true
+            end
+        end
+        if decoded and type(decoded.error) == "string" then
+            Bans.announceFailure = Bans.announceFailure .. " (" .. decoded.error .. ")"
+        end
+        return false
     end
 
     -- يرسل أمر إدارة على القناة المحمية بالتوكن
@@ -5514,7 +5568,7 @@ local function sendMessage()
                 if Bans.publishAnnouncement(arg) then
                     applyAdmin(kind, arg, displayName)
                 else
-                    notify("الإعلانات غير جاهزة: ضع رابط Worker وملف توكن الإدمن في Workspace")
+                    notify("فشل الإعلان: " .. tostring(Bans.announceFailure or "سبب غير معروف"))
                 end
             else
                 -- Keep mute/unmute behavior local, with optional sync through the private ntfy server.
