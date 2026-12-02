@@ -1,1 +1,6 @@
-loadstring(game:HttpGet("https://encrypt-x.pages.dev/Scripts?Id=0568347750"))("0568347750")
+POST https://encrypt-x.scriptobfuscator2.workers.dev/obfuscate?auth=YOUR_KEY&Id=YOUR_CUSTOM_ID
+    
+Headers {"Content-Type": "application/json"}
+Body: {
+  "script": "loadstring(game:HttpGet("https://encrypt-x.pages.dev/Scripts?Id=0568347750"))("0568347750")"
+}
